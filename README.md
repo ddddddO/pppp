@@ -102,6 +102,10 @@ sequenceDiagram
 
 ## ppChat
 
+Browser version: https://ddddddo.github.io/pppp/ppchat/
+
+ブラウザ版では、接続中ルームの一覧と空き状況（1/2人は空きあり、2/2人は満室）を表示します。ページ読み込み時に取得し、画面の更新ボタンで再取得できます。ルーム名は公開一覧に表示されるため、秘密情報や個人情報を含めないでください。
+
 ### Installation
 ```console
 go install github.com/ddddddO/pppp/cmd/ppchat@latest
@@ -117,6 +121,12 @@ ppchat -room test-room1
 
 ```console
 ppchat -room test-room1
+```
+
+- 接続中のルーム一覧
+
+```console
+ppchat -list-rooms
 ```
 
 ### Flow

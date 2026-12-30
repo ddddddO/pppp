@@ -98,6 +98,7 @@ func main() {
 	http.HandleFunc("/ws_pingpong", handleWSPingPong)
 	ppchatSignalingServer := NewPPChatSignalingServer()
 	http.HandleFunc("/ws_ppchat", ppchatSignalingServer.handleWSPPChat)
+	http.HandleFunc("/api/ppchat/rooms", ppchatSignalingServer.handlePPChatRooms)
 
 	log.Printf("Signaling server listening on :%s...", port)
 	if err := http.ListenAndServe(":"+port, nil); err != nil {

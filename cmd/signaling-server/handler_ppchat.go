@@ -1,8 +1,10 @@
 package main
 
 import (
+	"encoding/json"
 	"log"
 	"net/http"
+	"sort"
 	"sync"
 	"time"
 
@@ -29,24 +31,72 @@ type ppchatSignalingServer struct {
 	rooms map[string]*Room
 }
 
+type ppchatRoomInfo struct {
+	Room      string `json:"room"`
+	Connected int    `json:"connected"`
+	Available bool   `json:"available"`
+}
+
 func NewPPChatSignalingServer() *ppchatSignalingServer {
 	return &ppchatSignalingServer{
 		rooms: make(map[string]*Room),
 	}
 }
 
-func (s *ppchatSignalingServer) getOrCreateRoom(roomID string) *Room {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+func (s *ppchatSignalingServer) listRooms() []ppchatRoomInfo {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
 
-	room, exists := s.rooms[roomID]
-	if !exists {
-		room = &Room{
-			clients: make(map[*ppchatClient]bool),
+	rooms := make([]ppchatRoomInfo, 0, len(s.rooms))
+	for roomID, room := range s.rooms {
+		room.mu.Lock()
+		connected := len(room.clients)
+		room.mu.Unlock()
+		if connected == 0 {
+			continue
 		}
-		s.rooms[roomID] = room
+		rooms = append(rooms, ppchatRoomInfo{
+			Room:      roomID,
+			Connected: connected,
+			Available: connected < 2,
+		})
 	}
-	return room
+	sort.Slice(rooms, func(i, j int) bool {
+		return rooms[i].Room < rooms[j].Room
+	})
+	return rooms
+}
+
+func (s *ppchatSignalingServer) handlePPChatRooms(w http.ResponseWriter, r *http.Request) {
+	w.Header().Add("Vary", "Origin")
+	origin := r.Header.Get("Origin")
+	switch origin {
+	case "https://ddddddo.github.io", "http://localhost:8080", "http://127.0.0.1:8080":
+		w.Header().Set("Access-Control-Allow-Origin", origin)
+		w.Header().Set("Access-Control-Allow-Methods", "GET, OPTIONS")
+		w.Header().Set("Access-Control-Allow-Headers", "Content-Type")
+		w.Header().Set("Access-Control-Max-Age", "600")
+	}
+
+	if r.Method == http.MethodOptions {
+		if w.Header().Get("Access-Control-Allow-Origin") == "" {
+			http.Error(w, "origin is not allowed", http.StatusForbidden)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	if r.Method != http.MethodGet {
+		w.Header().Set("Allow", "GET, OPTIONS")
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	if err := json.NewEncoder(w).Encode(s.listRooms()); err != nil {
+		log.Printf("Failed to encode ppchat room list: %v", err)
+	}
 }
 
 func (s *ppchatSignalingServer) removeClient(roomID string, client *ppchatClient) {
@@ -80,14 +130,19 @@ func (s *ppchatSignalingServer) handleWSPPChat(w http.ResponseWriter, r *http.Re
 		return
 	}
 
-	room := s.getOrCreateRoom(roomID)
-	room.mu.Lock()
-	if len(room.clients) >= 2 {
+	s.mu.RLock()
+	room := s.rooms[roomID]
+	full := false
+	if room != nil {
+		room.mu.Lock()
+		full = len(room.clients) >= 2
 		room.mu.Unlock()
+	}
+	s.mu.RUnlock()
+	if full {
 		http.Error(w, "room is full", http.StatusConflict)
 		return
 	}
-	room.mu.Unlock()
 
 	conn, err := upgraderPPChat.Upgrade(w, r, nil)
 	if err != nil {
@@ -100,14 +155,24 @@ func (s *ppchatSignalingServer) handleWSPPChat(w http.ResponseWriter, r *http.Re
 		send: make(chan []byte, 256),
 	}
 
+	s.mu.Lock()
+	room = s.rooms[roomID]
+	if room == nil {
+		room = &Room{
+			clients: make(map[*ppchatClient]bool),
+		}
+		s.rooms[roomID] = room
+	}
 	room.mu.Lock()
 	if len(room.clients) >= 2 {
 		room.mu.Unlock()
+		s.mu.Unlock()
 		conn.Close()
 		return
 	}
 	room.clients[client] = true
 	room.mu.Unlock()
+	s.mu.Unlock()
 
 	log.Printf("[Room %s] クライアントが接続しました", roomID)
 

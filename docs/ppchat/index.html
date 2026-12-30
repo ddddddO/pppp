@@ -1,0 +1,151 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="theme-color" content="#111827">
+    <title>ppChat - P2P Chat</title>
+    <style>
+        :root {
+            color-scheme: dark;
+            font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+            background: #111827;
+            color: #f9fafb;
+        }
+        body {
+            box-sizing: border-box;
+            max-width: 760px;
+            min-height: 100vh;
+            margin: 0 auto;
+            padding: 32px 20px;
+        }
+        h1 { margin: 0 0 8px; }
+        p { color: #cbd5e1; }
+        .connection, .chat {
+            padding: 20px;
+            margin-top: 20px;
+            border: 1px solid #374151;
+            border-radius: 12px;
+            background: #1f2937;
+        }
+        label { display: block; margin-bottom: 8px; }
+        .row { display: flex; gap: 10px; }
+        input, button {
+            box-sizing: border-box;
+            min-height: 44px;
+            border: 1px solid #4b5563;
+            border-radius: 8px;
+            font: inherit;
+        }
+        input {
+            width: 100%;
+            padding: 9px 12px;
+            background: #111827;
+            color: #f9fafb;
+        }
+        button {
+            padding: 8px 16px;
+            background: #2563eb;
+            color: white;
+            cursor: pointer;
+            white-space: nowrap;
+        }
+        button:disabled, input:disabled {
+            cursor: not-allowed;
+            opacity: .55;
+        }
+        #status { min-height: 1.5em; margin-bottom: 0; }
+        #room-list-status { min-height: 1.5em; }
+        #rooms {
+            display: flex;
+            flex-direction: column;
+            gap: 8px;
+            padding: 0;
+            margin: 0;
+            list-style: none;
+        }
+        #rooms li {
+            display: grid;
+            grid-template-columns: minmax(0, 1fr) auto auto;
+            align-items: center;
+            gap: 12px;
+            padding: 10px 12px;
+            border-radius: 8px;
+            background: #111827;
+            overflow-wrap: anywhere;
+        }
+        .room-status { font-size: .9rem; white-space: nowrap; }
+        .room-status.available { color: #86efac; }
+        .room-status.full { color: #fca5a5; }
+        #refresh-rooms { margin-bottom: 12px; }
+        #messages {
+            display: flex;
+            flex-direction: column;
+            gap: 8px;
+            min-height: 240px;
+            max-height: 48vh;
+            overflow-y: auto;
+            padding: 12px;
+            margin: 0 0 14px;
+            list-style: none;
+            border-radius: 8px;
+            background: #111827;
+            overflow-wrap: anywhere;
+        }
+        #messages li { padding: 9px 11px; border-radius: 8px; background: #293548; }
+        .hint { font-size: .9rem; }
+        @media (max-width: 520px) {
+            body { padding: 20px 14px; }
+            .row { flex-direction: column; }
+            .row button { width: 100%; }
+            #rooms li { grid-template-columns: minmax(0, 1fr) auto; gap: 8px; }
+            #rooms .room-status { grid-column: 1; grid-row: 2; white-space: normal; }
+            #rooms button { grid-column: 2; grid-row: 1 / span 2; }
+        }
+    </style>
+</head>
+<body>
+    <main>
+        <h1>ppChat</h1>
+        <p>WebRTC DataChannelを使ったP2Pチャットです。CLI版のppchatとも同じルームで接続できます。</p>
+
+        <section class="connection" aria-label="接続設定">
+            <label for="room">ルーム名</label>
+            <div class="row">
+                <input id="room" type="text" autocomplete="off" maxlength="128" placeholder="room1">
+                <button id="connect" type="button">接続</button>
+            </div>
+            <p id="status" role="status" aria-live="polite"></p>
+        </section>
+
+        <section class="connection" aria-label="接続中のルーム一覧">
+            <div class="row">
+                <h2>接続中のルーム</h2>
+                <button id="refresh-rooms" type="button">更新</button>
+            </div>
+            <p id="room-list-status" role="status" aria-live="polite">ルーム一覧を取得中...</p>
+            <ul id="rooms"></ul>
+            <p class="hint">空きありのルームを選択すると、ルーム名の入力欄に反映されます。満室のルームは選択できません。接続中のルーム名は公開一覧に表示されるため、秘密情報や個人情報を含めないでください。</p>
+        </section>
+
+        <section class="chat" aria-label="チャット">
+            <ol id="messages" aria-live="polite"></ol>
+            <form class="row" onsubmit="return false">
+                <input id="message" type="text" autocomplete="off" placeholder="メッセージを入力">
+                <button id="send" type="button">送信</button>
+            </form>
+        </section>
+
+        <p class="hint">接続相手にも同じルーム名を入力してもらってください。CLI版は <code>ppchat -room ルーム名</code> で接続できます。</p>
+    </main>
+    <script src="../wasm_exec.js"></script>
+    <script>
+        const go = new Go();
+        WebAssembly.instantiateStreaming(fetch("main.wasm"), go.importObject)
+            .then(({ instance }) => go.run(instance))
+            .catch((error) => {
+                document.getElementById("status").textContent = `WASMを起動できませんでした: ${error}`;
+            });
+    </script>
+</body>
+</html>

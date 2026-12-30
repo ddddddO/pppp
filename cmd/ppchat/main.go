@@ -2,9 +2,13 @@ package main
 
 import (
 	"bufio"
+	"encoding/json"
 	"flag"
 	"fmt"
+	"io"
 	"log"
+	"net/http"
+	"net/url"
 	"os"
 	"os/signal"
 	"strings"
@@ -29,8 +33,16 @@ func main() {
 	// 1. フラグの定義
 	serverURL := flag.String("server", "wss://pppp-9hxy.onrender.com/ws_ppchat", "シグナリングサーバーのURL")
 	roomID := flag.String("room", "room1", "接続用ルームID")
+	listRooms := flag.Bool("list-rooms", false, "List active ppchat rooms and exit.")
 	debug := flag.Bool("debug", false, "Output detailed logs.")
 	flag.Parse()
+
+	if *listRooms {
+		if err := printRoomList(os.Stdout, *serverURL); err != nil {
+			log.Fatalf("[Rooms] 一覧の取得に失敗しました: %v", err)
+		}
+		return
+	}
 
 	myID := fmt.Sprintf("peer-%d", time.Now().UnixNano())
 
@@ -321,4 +333,72 @@ func sendSignal(ws *websocket.Conn, writeMu *sync.Mutex, msg SignalMessage) {
 	if err := ws.WriteJSON(msg); err != nil {
 		log.Printf("[Signaling] 送信エラー: %v", err)
 	}
+}
+
+type roomInfo struct {
+	Room      string `json:"room"`
+	Connected int    `json:"connected"`
+	Available bool   `json:"available"`
+}
+
+func printRoomList(out io.Writer, signalingURL string) error {
+	endpoint, err := roomListEndpoint(signalingURL)
+	if err != nil {
+		return err
+	}
+
+	client := &http.Client{Timeout: 10 * time.Second}
+	response, err := client.Get(endpoint)
+	if err != nil {
+		return fmt.Errorf("GET %s: %w", endpoint, err)
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		return fmt.Errorf("GET %s returned %s", endpoint, response.Status)
+	}
+
+	var rooms []roomInfo
+	if err := json.NewDecoder(response.Body).Decode(&rooms); err != nil {
+		return fmt.Errorf("decode room list: %w", err)
+	}
+
+	if len(rooms) == 0 {
+		_, err := fmt.Fprintln(out, "接続中のルームはありません")
+		return err
+	}
+	if _, err := fmt.Fprintln(out, "ROOM\tSTATUS\tCLIENTS"); err != nil {
+		return err
+	}
+	for _, room := range rooms {
+		status := "満室"
+		if room.Available {
+			status = "空きあり"
+		}
+		if _, err := fmt.Fprintf(out, "%s\t%s\t%d/2\n", room.Room, status, room.Connected); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func roomListEndpoint(signalingURL string) (string, error) {
+	u, err := url.Parse(signalingURL)
+	if err != nil {
+		return "", fmt.Errorf("parse signaling URL: %w", err)
+	}
+	switch u.Scheme {
+	case "ws":
+		u.Scheme = "http"
+	case "wss":
+		u.Scheme = "https"
+	default:
+		return "", fmt.Errorf("signaling URL scheme must be ws or wss")
+	}
+	if !strings.HasSuffix(u.Path, "/ws_ppchat") {
+		return "", fmt.Errorf("signaling URL path must end with /ws_ppchat")
+	}
+	u.Path = strings.TrimSuffix(u.Path, "/ws_ppchat") + "/api/ppchat/rooms"
+	u.RawQuery = ""
+	u.Fragment = ""
+	return u.String(), nil
 }
