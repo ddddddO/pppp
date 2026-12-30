@@ -2,11 +2,13 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestRoomListEndpoint(t *testing.T) {
@@ -54,6 +56,47 @@ func TestRoomListEndpoint(t *testing.T) {
 				t.Fatalf("roomListEndpoint() = %q, want %q", got, tt.want)
 			}
 		})
+	}
+}
+
+func TestHealthEndpoint(t *testing.T) {
+	got, err := healthEndpoint("wss://example.test/service/ws_ppchat?room=ignored")
+	if err != nil {
+		t.Fatalf("healthEndpoint() error = %v", err)
+	}
+	if want := "https://example.test/service/healthz"; got != want {
+		t.Fatalf("healthEndpoint() = %q, want %q", got, want)
+	}
+}
+
+func TestWaitForSignalingServerRetriesUntilReady(t *testing.T) {
+	requests := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/healthz" {
+			http.NotFound(w, r)
+			return
+		}
+		requests++
+		if requests == 1 {
+			http.Error(w, "starting", http.StatusServiceUnavailable)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer server.Close()
+
+	var output bytes.Buffer
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	err := waitForSignalingServer(ctx, "ws"+strings.TrimPrefix(server.URL, "http")+"/ws_ppchat", &output, []time.Duration{time.Millisecond})
+	if err != nil {
+		t.Fatalf("waitForSignalingServer() error = %v", err)
+	}
+	if requests != 2 {
+		t.Fatalf("health check requests = %d, want 2", requests)
+	}
+	if !strings.Contains(output.String(), "retrying") || !strings.Contains(output.String(), "is ready") {
+		t.Fatalf("unexpected health check output: %q", output.String())
 	}
 }
 

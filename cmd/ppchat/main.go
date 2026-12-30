@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -19,6 +20,15 @@ import (
 	"github.com/gorilla/websocket"
 	"github.com/pion/webrtc/v4"
 )
+
+const signalingStartupTimeout = 2 * time.Minute
+
+var healthRetryDelays = []time.Duration{
+	2 * time.Second,
+	4 * time.Second,
+	8 * time.Second,
+	10 * time.Second,
+}
 
 // シグナリング用メッセージ構造体
 type SignalMessage struct {
@@ -38,6 +48,9 @@ func main() {
 	flag.Parse()
 
 	if *listRooms {
+		if err := ensureSignalingReady(*serverURL, os.Stderr); err != nil {
+			log.Fatalf("[Health] Signaling server did not become ready: %v", err)
+		}
 		if err := printRoomList(os.Stdout, *serverURL); err != nil {
 			log.Fatalf("[Rooms] Failed to fetch room list: %v", err)
 		}
@@ -47,6 +60,9 @@ func main() {
 	myID := fmt.Sprintf("peer-%d", time.Now().UnixNano())
 
 	// 2. シグナリングサーバー (WebSocket) に接続
+	if err := ensureSignalingReady(*serverURL, os.Stderr); err != nil {
+		log.Fatalf("[Health] Signaling server did not become ready: %v", err)
+	}
 	connectURL := fmt.Sprintf("%s?room=%s", *serverURL, *roomID)
 	log.Printf("[Signaling] Connecting to server: %s ...", connectURL)
 	wsConn, _, err := websocket.DefaultDialer.Dial(connectURL, nil)
@@ -382,6 +398,14 @@ func printRoomList(out io.Writer, signalingURL string) error {
 }
 
 func roomListEndpoint(signalingURL string) (string, error) {
+	return httpEndpoint(signalingURL, "/api/ppchat/rooms", "/ws_ppchat")
+}
+
+func healthEndpoint(signalingURL string) (string, error) {
+	return httpEndpoint(signalingURL, "/healthz", "/ws_ppchat", "/ws_pingpong")
+}
+
+func httpEndpoint(signalingURL, endpointPath string, websocketPaths ...string) (string, error) {
 	u, err := url.Parse(signalingURL)
 	if err != nil {
 		return "", fmt.Errorf("parse signaling URL: %w", err)
@@ -394,11 +418,72 @@ func roomListEndpoint(signalingURL string) (string, error) {
 	default:
 		return "", fmt.Errorf("signaling URL scheme must be ws or wss")
 	}
-	if !strings.HasSuffix(u.Path, "/ws_ppchat") {
-		return "", fmt.Errorf("signaling URL path must end with /ws_ppchat")
+	websocketPath := ""
+	for _, candidate := range websocketPaths {
+		if strings.HasSuffix(u.Path, candidate) {
+			websocketPath = candidate
+			break
+		}
 	}
-	u.Path = strings.TrimSuffix(u.Path, "/ws_ppchat") + "/api/ppchat/rooms"
+	if websocketPath == "" {
+		return "", fmt.Errorf("signaling URL path must end with %s", strings.Join(websocketPaths, " or "))
+	}
+	u.Path = strings.TrimSuffix(u.Path, websocketPath) + endpointPath
 	u.RawQuery = ""
 	u.Fragment = ""
 	return u.String(), nil
+}
+
+func ensureSignalingReady(signalingURL string, out io.Writer) error {
+	ctx, cancel := context.WithTimeout(context.Background(), signalingStartupTimeout)
+	defer cancel()
+	return waitForSignalingServer(ctx, signalingURL, out, healthRetryDelays)
+}
+
+func waitForSignalingServer(ctx context.Context, signalingURL string, out io.Writer, retryDelays []time.Duration) error {
+	if len(retryDelays) == 0 {
+		return fmt.Errorf("health check retry schedule is empty")
+	}
+	endpoint, err := healthEndpoint(signalingURL)
+	if err != nil {
+		return err
+	}
+	client := &http.Client{Timeout: 10 * time.Second}
+	attempt := 0
+	for {
+		request, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+		if err != nil {
+			return fmt.Errorf("create health check request: %w", err)
+		}
+		response, requestErr := client.Do(request)
+		if requestErr == nil {
+			response.Body.Close()
+			if response.StatusCode >= http.StatusOK && response.StatusCode < http.StatusMultipleChoices {
+				if _, err := fmt.Fprintln(out, "[Health] Signaling server is ready."); err != nil {
+					return fmt.Errorf("write health check status: %w", err)
+				}
+				return nil
+			}
+			requestErr = fmt.Errorf("health check returned %s", response.Status)
+		}
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+
+		delay := retryDelays[len(retryDelays)-1]
+		if attempt < len(retryDelays) {
+			delay = retryDelays[attempt]
+		}
+		attempt++
+		if _, err := fmt.Fprintf(out, "[Health] Signaling server is starting (%v); retrying in %s.\n", requestErr, delay); err != nil {
+			return fmt.Errorf("write health check status: %w", err)
+		}
+		timer := time.NewTimer(delay)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return ctx.Err()
+		case <-timer.C:
+		}
+	}
 }
