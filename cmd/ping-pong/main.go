@@ -6,6 +6,7 @@ import (
 	"math"
 	"math/rand"
 	"syscall/js"
+	"time"
 )
 
 const (
@@ -15,17 +16,27 @@ const (
 	paddleHeight = 80.0
 	ballSize     = 10.0
 
-	initialBallSpeedX = 4.0
-	initialBallSpeedY = 4.0
-	ballSpeedIncrease = 1.05
-	maxBallSpeed      = 12.0
+	initialBallSpeedX    = 4.0
+	initialBallSpeedY    = 4.0
+	ballSpeedIncrease    = 1.05
+	maxBallSpeed         = 12.0
+	healthCheckTimeout   = 2 * time.Minute
+	healthRequestTimeout = 10 * time.Second
 )
+
+const (
+	signalingWebSocketURL = "wss://pppp-9hxy.onrender.com/ws_pingpong"
+	signalingHealthURL    = "https://pppp-9hxy.onrender.com/healthz"
+)
+
+var healthRetryDelays = []int{2000, 4000, 8000, 10000}
 
 var (
 	doc               js.Value
 	canvas            js.Value
 	ctx               js.Value
 	ws                js.Value
+	healthRetryButton js.Value
 	pc                js.Value // RTCPeerConnection
 	dataChannel       js.Value // RTCDataChannel
 	pendingCandidates []js.Value
@@ -48,6 +59,13 @@ var (
 
 	myID   string // 自分のユニークID
 	peerID string // 相手のユニークID
+
+	healthStatus    = "Waking up the signaling server..."
+	healthAttempt   int
+	healthRunID     int
+	healthStartedAt float64
+	healthActive    bool
+	healthCallbacks []js.Func
 )
 
 // P2P通信用データ構造体（Goネイティブ構造体なので json.Marshal OK）
@@ -69,12 +87,16 @@ func main() {
 	doc = js.Global().Get("document")
 	canvas = doc.Call("getElementById", "gameCanvas")
 	ctx = canvas.Call("getContext", "2d")
+	healthRetryButton = doc.Call("getElementById", "healthRetry")
+	healthRetryButton.Set("onclick", keepHealthCallback(js.FuncOf(func(this js.Value, args []js.Value) any {
+		startHealthCheck()
+		return nil
+	})))
 
 	setupInputHandlers()
 
 	// 1. シグナリング接続
-	wsURL := "wss://pppp-9hxy.onrender.com/ws_pingpong"
-	setupSignaling(wsURL)
+	startHealthCheck()
 
 	// 2. ゲームループ
 	var renderFrame js.Func
@@ -88,6 +110,86 @@ func main() {
 
 	fmt.Println("WebRTC Go/WASM Pong Started")
 	<-c
+}
+
+func keepHealthCallback(callback js.Func) js.Func {
+	healthCallbacks = append(healthCallbacks, callback)
+	return callback
+}
+
+func startHealthCheck() {
+	if healthActive {
+		return
+	}
+	healthActive = true
+	healthAttempt = 0
+	healthRunID++
+	healthStartedAt = js.Global().Get("Date").Call("now").Float()
+	healthStatus = "Waking up the signaling server..."
+	healthRetryButton.Set("hidden", true)
+	pollSignalingHealth(healthRunID)
+}
+
+func pollSignalingHealth(runID int) {
+	if runID != healthRunID || !healthActive {
+		return
+	}
+	elapsed := js.Global().Get("Date").Call("now").Float() - healthStartedAt
+	if elapsed >= float64(healthCheckTimeout/time.Millisecond) {
+		healthActive = false
+		healthStatus = "Signaling server did not start in 2 minutes. Use Retry below."
+		healthRetryButton.Set("hidden", false)
+		return
+	}
+
+	controller := js.Global().Get("AbortController").New()
+	requestOptions := map[string]any{
+		"cache":  "no-store",
+		"signal": controller.Get("signal"),
+	}
+	promise := js.Global().Call("fetch", signalingHealthURL, js.ValueOf(requestOptions))
+	requestTimeout := js.Global().Call("setTimeout", keepHealthCallback(js.FuncOf(func(this js.Value, args []js.Value) any {
+		controller.Call("abort")
+		return nil
+	})), int(healthRequestTimeout/time.Millisecond))
+	resolved := keepHealthCallback(js.FuncOf(func(this js.Value, args []js.Value) any {
+		js.Global().Call("clearTimeout", requestTimeout)
+		if runID != healthRunID || !healthActive {
+			return nil
+		}
+		response := args[0]
+		if response.Get("ok").Bool() {
+			healthActive = false
+			healthStatus = "Connecting to the signaling server..."
+			healthRetryButton.Set("hidden", true)
+			setupSignaling(signalingWebSocketURL)
+			return nil
+		}
+		scheduleSignalingHealthRetry(runID, fmt.Sprintf("HTTP %d", response.Get("status").Int()))
+		return nil
+	}))
+	rejected := keepHealthCallback(js.FuncOf(func(this js.Value, args []js.Value) any {
+		js.Global().Call("clearTimeout", requestTimeout)
+		if runID == healthRunID && healthActive {
+			scheduleSignalingHealthRetry(runID, "network error")
+		}
+		return nil
+	}))
+	promise.Call("then", resolved, rejected)
+}
+
+func scheduleSignalingHealthRetry(runID int, reason string) {
+	delay := healthRetryDelays[len(healthRetryDelays)-1]
+	if healthAttempt < len(healthRetryDelays) {
+		delay = healthRetryDelays[healthAttempt]
+	}
+	healthAttempt++
+	healthStatus = fmt.Sprintf("Signaling server is starting (%s). Retrying in %d seconds...", reason, delay/1000)
+	callback := keepHealthCallback(js.FuncOf(func(this js.Value, args []js.Value) any {
+		pollSignalingHealth(runID)
+		return nil
+	}))
+	js.Global().Call("setTimeout", callback, delay)
 }
 
 // --------------------------------------------------
@@ -437,7 +539,7 @@ func draw() {
 		ctx.Set("fillStyle", "yellow")
 		ctx.Set("font", "20px sans-serif")
 		ctx.Set("textAlign", "center")
-		ctx.Call("fillText", "Connecting P2P (WebRTC)...", canvasWidth/2, canvasHeight/2)
+		ctx.Call("fillText", healthStatus, canvasWidth/2, canvasHeight/2)
 		return
 	}
 

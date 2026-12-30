@@ -13,9 +13,15 @@ import (
 
 const (
 	defaultSignalingURL = "wss://pppp-9hxy.onrender.com/ws_ppchat"
+	healthCheckURL      = "https://pppp-9hxy.onrender.com/healthz"
 	roomsAPIURL         = "https://pppp-9hxy.onrender.com/api/ppchat/rooms"
 	defaultRoom         = "room1"
+
+	healthCheckTimeout   = 2 * time.Minute
+	healthRequestTimeout = 10 * time.Second
 )
+
+var healthRetryDelays = []int{2000, 4000, 8000, 10000}
 
 type roomInfo struct {
 	Room      string `json:"room"`
@@ -33,6 +39,7 @@ var (
 	messageInput       js.Value
 	sendButton         js.Value
 	refreshRoomsButton js.Value
+	retryHealthButton  js.Value
 	messages           js.Value
 	webSocket          js.Value
 	peerConnection     js.Value
@@ -50,6 +57,12 @@ var (
 	roomFetchRejected  js.Func
 	roomJSONResolved   js.Func
 	roomJSONRejected   js.Func
+	healthActive       bool
+	healthStartedAt    float64
+	healthAttempt      int
+	healthRunID        int
+	healthTargets      []js.Value
+	healthWaiters      []func()
 )
 
 func main() {
@@ -63,6 +76,7 @@ func main() {
 	roomListStatus = document.Call("getElementById", "room-list-status")
 	roomList = document.Call("getElementById", "rooms")
 	refreshRoomsButton = document.Call("getElementById", "refresh-rooms")
+	retryHealthButton = document.Call("getElementById", "retry-health")
 
 	query := js.Global().Get("URLSearchParams").New(js.Global().Get("location").Get("search"))
 	if query.Call("has", "room").Bool() {
@@ -89,6 +103,10 @@ func main() {
 	})))
 	refreshRoomsButton.Set("onclick", keep(js.FuncOf(func(this js.Value, args []js.Value) any {
 		refreshRooms()
+		return nil
+	})))
+	retryHealthButton.Set("onclick", keep(js.FuncOf(func(this js.Value, args []js.Value) any {
+		startHealthCheck()
 		return nil
 	})))
 	roomList.Set("onclick", keep(js.FuncOf(func(this js.Value, args []js.Value) any {
@@ -124,9 +142,106 @@ func refreshRooms() {
 	}
 	roomFetchPending = true
 	roomListStatus.Set("textContent", "Loading room list...")
+	ensureServerReady(roomListStatus, fetchRoomList)
+}
+
+func fetchRoomList() {
 	fetchOptions := js.ValueOf(map[string]any{"cache": "no-store"})
 	promise := js.Global().Call("fetch", roomsAPIURL, fetchOptions)
 	promise.Call("then", roomFetchResolved, roomFetchRejected)
+}
+
+func ensureServerReady(statusTarget js.Value, done func()) {
+	healthTargets = append(healthTargets, statusTarget)
+	healthWaiters = append(healthWaiters, done)
+	if !healthActive {
+		startHealthCheck()
+	}
+}
+
+func startHealthCheck() {
+	if healthActive {
+		return
+	}
+	healthActive = true
+	healthStartedAt = js.Global().Get("Date").Call("now").Float()
+	healthAttempt = 0
+	healthRunID++
+	retryHealthButton.Set("hidden", true)
+	setHealthStatus("Waking up the signaling server...")
+	pollHealth(healthRunID)
+}
+
+func pollHealth(runID int) {
+	if runID != healthRunID || !healthActive {
+		return
+	}
+	elapsed := js.Global().Get("Date").Call("now").Float() - healthStartedAt
+	if elapsed >= float64(healthCheckTimeout/time.Millisecond) {
+		healthActive = false
+		setHealthStatus("The signaling server did not start within 2 minutes. Retry the check.")
+		retryHealthButton.Set("hidden", false)
+		return
+	}
+
+	controller := js.Global().Get("AbortController").New()
+	fetchOptions := js.ValueOf(map[string]any{
+		"cache":  "no-store",
+		"signal": controller.Get("signal"),
+	})
+	promise := js.Global().Call("fetch", healthCheckURL, fetchOptions)
+	requestTimeout := js.Global().Call("setTimeout", keep(js.FuncOf(func(this js.Value, args []js.Value) any {
+		controller.Call("abort")
+		return nil
+	})), int(healthRequestTimeout/time.Millisecond))
+	resolved := keep(js.FuncOf(func(this js.Value, args []js.Value) any {
+		js.Global().Call("clearTimeout", requestTimeout)
+		if runID != healthRunID || !healthActive {
+			return nil
+		}
+		response := args[0]
+		if response.Get("ok").Bool() {
+			healthActive = false
+			retryHealthButton.Set("hidden", true)
+			waiters := healthWaiters
+			healthWaiters = nil
+			healthTargets = nil
+			for _, waiter := range waiters {
+				waiter()
+			}
+			return nil
+		}
+		scheduleHealthRetry(runID, fmt.Sprintf("HTTP %d", response.Get("status").Int()))
+		return nil
+	}))
+	rejected := keep(js.FuncOf(func(this js.Value, args []js.Value) any {
+		js.Global().Call("clearTimeout", requestTimeout)
+		if runID == healthRunID && healthActive {
+			scheduleHealthRetry(runID, "network error")
+		}
+		return nil
+	}))
+	promise.Call("then", resolved, rejected)
+}
+
+func scheduleHealthRetry(runID int, reason string) {
+	delay := healthRetryDelays[len(healthRetryDelays)-1]
+	if healthAttempt < len(healthRetryDelays) {
+		delay = healthRetryDelays[healthAttempt]
+	}
+	healthAttempt++
+	setHealthStatus(fmt.Sprintf("Signaling server is starting (%s). Retrying in %d seconds...", reason, delay/1000))
+	timer := keep(js.FuncOf(func(this js.Value, args []js.Value) any {
+		pollHealth(runID)
+		return nil
+	}))
+	js.Global().Call("setTimeout", timer, delay)
+}
+
+func setHealthStatus(status string) {
+	for _, target := range healthTargets {
+		target.Set("textContent", status)
+	}
 }
 
 func setupRoomListCallbacks() {
@@ -217,8 +332,11 @@ func connect() {
 	role = ""
 	remoteDescSet = false
 	pendingICE = nil
-	setStatus("Connecting to the signaling server...")
+	ensureServerReady(statusElement, connectToSignaling)
+}
 
+func connectToSignaling() {
+	setStatus("Connecting to the signaling server...")
 	connectURL := defaultSignalingURL + "?room=" + url.QueryEscape(roomID)
 	webSocket = js.Global().Get("WebSocket").New(connectURL)
 	webSocket.Set("onopen", keep(js.FuncOf(func(this js.Value, args []js.Value) any {

@@ -96,6 +96,7 @@ func main() {
 	}
 
 	http.HandleFunc("/ws_pingpong", handleWSPingPong)
+	http.HandleFunc("/healthz", handleHealth)
 	ppchatSignalingServer := NewPPChatSignalingServer()
 	http.HandleFunc("/ws_ppchat", ppchatSignalingServer.handleWSPPChat)
 	http.HandleFunc("/api/ppchat/rooms", ppchatSignalingServer.handlePPChatRooms)
@@ -103,5 +104,26 @@ func main() {
 	log.Printf("Signaling server listening on :%s...", port)
 	if err := http.ListenAndServe(":"+port, nil); err != nil {
 		log.Fatal(err)
+	}
+}
+
+func handleHealth(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Access-Control-Allow-Origin", "*")
+	w.Header().Set("Cache-Control", "no-store")
+	if r.Method == http.MethodOptions {
+		w.Header().Set("Access-Control-Allow-Methods", "GET, OPTIONS")
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	if r.Method != http.MethodGet {
+		w.Header().Set("Allow", "GET, OPTIONS")
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	w.WriteHeader(http.StatusOK)
+	if _, err := w.Write([]byte("ok\n")); err != nil {
+		log.Printf("Failed to write health check response: %v", err)
 	}
 }
