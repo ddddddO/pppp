@@ -208,8 +208,10 @@ sequenceDiagram
     S-->>H: ICE Candidateを中継
     H->>G: ICE疎通確認（STUN形式のパケット）
     G->>H: ICE疎通確認（STUN形式のパケット）
-    H-->>G: DataChannelでチャットメッセージを送信
-    G-->>H: DataChannelでチャットメッセージを送信
+    loop チャットメッセージを送信するたびに繰り返す
+        H-->>G: DataChannelでチャットメッセージを送信
+        G-->>H: DataChannelでチャットメッセージを送信
+    end
 ```
 
 ## Note
