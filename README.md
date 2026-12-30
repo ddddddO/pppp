@@ -104,6 +104,10 @@ sequenceDiagram
 
 ## ppChat
 
+| PC | Mobile: Room list | Mobile: Chat |
+|:---:|:---:|:---:|
+| <img src="./assets/ppchat/pc.png" height="360" alt="ppChat on PC"> | <img src="./assets/ppchat/mobile1.png" height="360" alt="ppChat mobile room list"> | <img src="./assets/ppchat/mobile2.png" height="360" alt="ppChat mobile chat"> |
+
 Browser version: https://ddddddo.github.io/pppp/ppchat/
 
 The browser version lists active rooms and their availability (1/2 clients means available; 2/2 means full). The list is fetched when the page loads and can be refreshed with the Refresh button. Room names appear in the public list, so do not include confidential or personal information.
