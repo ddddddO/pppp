@@ -1,4 +1,6 @@
-**GitHub Pages:** [🏓 P2P Ping-Pong](https://ddddddo.github.io/pppp/) | [💬 ppChat (P2P Chat)](https://ddddddo.github.io/pppp/ppchat/)
+## GitHub Pages
+
+[🏓 P2P Ping-Pong](https://ddddddo.github.io/pppp/) | [💬 ppChat (P2P Chat)](https://ddddddo.github.io/pppp/ppchat/)
 
 ## P2P Ping-Pong!
 
