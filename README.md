@@ -172,44 +172,44 @@ ppchat -list-rooms
 1. Exchange the Offer/Answer and ICE Candidates. STUN candidate gathering and ICE connectivity checks happen alongside this negotiation.
 1. Once ICE establishes a route, communicate peer-to-peer over the DataChannel.
 
-#### Sequence diagram
+#### シーケンス図
 
-SDP exchange and ICE candidate gathering/exchange happen concurrently. Candidates are relayed as they are gathered; the sequence below is illustrative.
+SDP交換とICE Candidateの収集・交換は並行して進みます。Candidateは見つかり次第中継されます。以下の図は順序を簡略化した説明です。
 
 ```mermaid
 sequenceDiagram
     participant H as ppchat Host
-    participant S as Signaling Server
+    participant S as シグナリングサーバー
     participant G as ppchat Guest
-    participant STUN as Google STUN
+    participant STUN as Google STUNサーバー
 
-    H->>S: WebSocket connection (room)
-    G->>S: WebSocket connection (room)
-    loop Until a peer is found (retry every 2 seconds)
-        H->>S: hello
-        G->>S: hello
+    H->>S: WebSocket接続（room）
+    G->>S: WebSocket接続（room）
+    loop 相手が見つかるまで2秒ごとに再送
+        H->>S: helloを送信
+        G->>S: helloを送信
     end
-    S-->>H: Relay Guest hello
-    S-->>G: Relay Host hello
-    Note over H,G: Compare sender IDs to determine Host and Guest
-    H->>H: Create DataChannel and Offer, then set local description
-    H->>S: Send Offer (SDP)
-    S-->>G: Relay Offer (SDP)
-    G->>G: Set Offer, create Answer, and set local description
-    G->>S: Send Answer (SDP)
-    S-->>H: Relay Answer (SDP)
+    S-->>H: Guestのhelloを中継
+    S-->>G: Hostのhelloを中継
+    Note over H,G: Sender IDを比較してHostとGuestを決定
+    H->>H: DataChannelとOfferを作成してローカル記述を設定
+    H->>S: Offer（SDP）を送信
+    S-->>G: Offer（SDP）を中継
+    G->>G: Offerを設定してAnswerを作成、ローカル記述を設定
+    G->>S: Answer（SDP）を送信
+    S-->>H: Answer（SDP）を中継
     H->>STUN: STUN Binding Request
-    STUN-->>H: Server-reflexive address candidate
-    H->>S: Send ICE Candidate
-    S-->>G: Relay ICE Candidate
+    STUN-->>H: 外部から見えるアドレス候補
+    H->>S: ICE Candidateを送信
+    S-->>G: ICE Candidateを中継
     G->>STUN: STUN Binding Request
-    STUN-->>G: Server-reflexive address candidate
-    G->>S: Send ICE Candidate
-    S-->>H: Relay ICE Candidate
-    H->>G: ICE connectivity check (STUN)
-    G->>H: ICE connectivity check (STUN)
-    H-->>G: Chat message over DataChannel
-    G-->>H: Chat message over DataChannel
+    STUN-->>G: 外部から見えるアドレス候補
+    G->>S: ICE Candidateを送信
+    S-->>H: ICE Candidateを中継
+    H->>G: ICE疎通確認（STUN形式のパケット）
+    G->>H: ICE疎通確認（STUN形式のパケット）
+    H-->>G: DataChannelでチャットメッセージを送信
+    G-->>H: DataChannelでチャットメッセージを送信
 ```
 
 ## Note
