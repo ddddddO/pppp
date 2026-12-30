@@ -1,6 +1,6 @@
-## P2P Ping-Pong!
+**GitHub Pages:** [🏓 P2P Ping-Pong](https://ddddddo.github.io/pppp/) | [💬 ppChat (P2P Chat)](https://ddddddo.github.io/pppp/ppchat/)
 
-Play!👉 https://ddddddo.github.io/pppp/
+## P2P Ping-Pong!
 
 If two people connect, they can play a game of table tennis!
 
