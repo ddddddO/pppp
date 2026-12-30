@@ -62,6 +62,7 @@ func main() {
 	defer peerConnection.Close()
 
 	// ICE Candidate がローカルで発見されたらシグナリングサーバー経由で送信
+	var writeMu sync.Mutex
 	peerConnection.OnICECandidate(func(c *webrtc.ICECandidate) {
 		if c == nil {
 			if *debug {
@@ -78,7 +79,7 @@ func main() {
 		}
 
 		candidate := c.ToJSON()
-		sendSignal(wsConn, SignalMessage{
+		sendSignal(wsConn, &writeMu, SignalMessage{
 			Type:      "candidate",
 			Room:      *roomID,
 			SenderID:  myID,
@@ -133,18 +134,17 @@ func main() {
 	})
 
 	// 5. ロール自動決定とシグナリング処理
-	// 5. ロール自動決定とシグナリング処理
 	var roleOnce sync.Once
 	var role string
 
 	helloTicker := time.NewTicker(2 * time.Second)
 
 	// Tickerは最初の実行まで2秒待機してしまうため、ループに入る前に即座に1回送信する
-	sendSignal(wsConn, SignalMessage{Type: "hello", Room: *roomID, SenderID: myID})
+	sendSignal(wsConn, &writeMu, SignalMessage{Type: "hello", Room: *roomID, SenderID: myID})
 
 	go func() {
 		for range helloTicker.C {
-			sendSignal(wsConn, SignalMessage{Type: "hello", Room: *roomID, SenderID: myID})
+			sendSignal(wsConn, &writeMu, SignalMessage{Type: "hello", Room: *roomID, SenderID: myID})
 		}
 	}()
 
@@ -177,7 +177,7 @@ func main() {
 						log.Printf("[Role] 私が Host (Offer側) になりました (Peer: %s)", msg.SenderID)
 
 						// Hostになった時も、すれ違い防止のために相手へ hello を1回だけ返す
-						sendSignal(wsConn, SignalMessage{Type: "hello", Room: *roomID, SenderID: myID})
+						sendSignal(wsConn, &writeMu, SignalMessage{Type: "hello", Room: *roomID, SenderID: myID})
 
 						// Host は DataChannel を作成して Offer を送る
 						dataChannel, err := peerConnection.CreateDataChannel("ppchat", nil)
@@ -197,7 +197,7 @@ func main() {
 							return
 						}
 
-						sendSignal(wsConn, SignalMessage{
+						sendSignal(wsConn, &writeMu, SignalMessage{
 							Type:     "offer",
 							Room:     *roomID,
 							SenderID: myID,
@@ -209,7 +209,7 @@ func main() {
 						log.Printf("[Role] 私が Guest (Answer側) になりました (Peer: %s)", msg.SenderID)
 
 						// Host側に自分の存在を認識させるため、Guestになったら即座にhelloを打ち返す
-						sendSignal(wsConn, SignalMessage{Type: "hello", Room: *roomID, SenderID: myID})
+						sendSignal(wsConn, &writeMu, SignalMessage{Type: "hello", Room: *roomID, SenderID: myID})
 					}
 				})
 
@@ -245,7 +245,7 @@ func main() {
 						continue
 					}
 
-					sendSignal(wsConn, SignalMessage{
+					sendSignal(wsConn, &writeMu, SignalMessage{
 						Type:     "answer",
 						Room:     *roomID,
 						SenderID: myID,
@@ -309,10 +309,15 @@ func main() {
 		}
 		fmt.Print("> ")
 	}
+	if err := scanner.Err(); err != nil {
+		log.Printf("標準入力の読み取りエラー: %v", err)
+	}
 }
 
 // シグナリングサーバーへ JSON メッセージを送信
-func sendSignal(ws *websocket.Conn, msg SignalMessage) {
+func sendSignal(ws *websocket.Conn, writeMu *sync.Mutex, msg SignalMessage) {
+	writeMu.Lock()
+	defer writeMu.Unlock()
 	if err := ws.WriteJSON(msg); err != nil {
 		log.Printf("[Signaling] 送信エラー: %v", err)
 	}

@@ -14,8 +14,9 @@ var upgraderPPChat = websocket.Upgrader{
 }
 
 type ppchatClient struct {
-	conn *websocket.Conn
-	send chan []byte
+	conn      *websocket.Conn
+	send      chan []byte
+	closeOnce sync.Once
 }
 
 type Room struct {
@@ -59,7 +60,9 @@ func (s *ppchatSignalingServer) removeClient(roomID string, client *ppchatClient
 
 	room.mu.Lock()
 	delete(room.clients, client)
-	close(client.send)
+	client.closeOnce.Do(func() {
+		close(client.send)
+	})
 	isEmpty := len(room.clients) == 0
 	room.mu.Unlock()
 
@@ -77,6 +80,15 @@ func (s *ppchatSignalingServer) handleWSPPChat(w http.ResponseWriter, r *http.Re
 		return
 	}
 
+	room := s.getOrCreateRoom(roomID)
+	room.mu.Lock()
+	if len(room.clients) >= 2 {
+		room.mu.Unlock()
+		http.Error(w, "room is full", http.StatusConflict)
+		return
+	}
+	room.mu.Unlock()
+
 	conn, err := upgraderPPChat.Upgrade(w, r, nil)
 	if err != nil {
 		log.Printf("Upgrade error: %v", err)
@@ -88,8 +100,12 @@ func (s *ppchatSignalingServer) handleWSPPChat(w http.ResponseWriter, r *http.Re
 		send: make(chan []byte, 256),
 	}
 
-	room := s.getOrCreateRoom(roomID)
 	room.mu.Lock()
+	if len(room.clients) >= 2 {
+		room.mu.Unlock()
+		conn.Close()
+		return
+	}
 	room.clients[client] = true
 	room.mu.Unlock()
 
@@ -149,7 +165,9 @@ func (s *ppchatSignalingServer) handleWSPPChat(w http.ResponseWriter, r *http.Re
 				select {
 				case c.send <- msg:
 				default:
-					close(c.send)
+					c.closeOnce.Do(func() {
+						close(c.send)
+					})
 					delete(room.clients, c)
 				}
 			}

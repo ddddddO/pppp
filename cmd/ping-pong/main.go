@@ -16,12 +16,13 @@ const (
 )
 
 var (
-	doc         js.Value
-	canvas      js.Value
-	ctx         js.Value
-	ws          js.Value
-	pc          js.Value // RTCPeerConnection
-	dataChannel js.Value // RTCDataChannel
+	doc               js.Value
+	canvas            js.Value
+	ctx               js.Value
+	ws                js.Value
+	pc                js.Value // RTCPeerConnection
+	dataChannel       js.Value // RTCDataChannel
+	pendingCandidates []js.Value
 
 	role        string
 	p2pReady    bool
@@ -121,18 +122,44 @@ func setupSignaling(url string) {
 		case "answer":
 			if role == "host" {
 				answer := msgObj.Get("sdp")
-				pc.Call("setRemoteDescription", answer)
+				promise := pc.Call("setRemoteDescription", answer)
+				promise.Call("then", js.FuncOf(func(this js.Value, args []js.Value) any {
+					drainPendingCandidates()
+					return nil
+				}))
 			}
 
 		case "candidate":
 			cand := msgObj.Get("candidate")
 			if !cand.IsNull() && !cand.IsUndefined() {
-				rtcCand := js.Global().Get("RTCIceCandidate").New(cand)
-				pc.Call("addIceCandidate", rtcCand)
+				if pc.Get("remoteDescription").IsNull() {
+					pendingCandidates = append(pendingCandidates, cand)
+				} else {
+					addIceCandidate(cand)
+				}
 			}
+
+		case "peer_left":
+			p2pReady = false
+			if !pc.IsUndefined() && !pc.IsNull() {
+				pc.Call("close")
+			}
+			js.Global().Get("location").Call("reload")
 		}
 		return nil
 	}))
+}
+
+func addIceCandidate(candidate js.Value) {
+	rtcCand := js.Global().Get("RTCIceCandidate").New(candidate)
+	pc.Call("addIceCandidate", rtcCand)
+}
+
+func drainPendingCandidates() {
+	for _, candidate := range pendingCandidates {
+		addIceCandidate(candidate)
+	}
+	pendingCandidates = nil
 }
 
 func initWebRTC() {
@@ -177,12 +204,16 @@ func initWebRTC() {
 }
 
 func handleOffer(offer js.Value) {
-	pc.Call("setRemoteDescription", offer)
-	promise := pc.Call("createAnswer")
-	promise.Call("then", js.FuncOf(func(this js.Value, args []js.Value) any {
-		answer := args[0]
-		pc.Call("setLocalDescription", answer)
-		sendJSSignal("answer", "sdp", answer)
+	remotePromise := pc.Call("setRemoteDescription", offer)
+	remotePromise.Call("then", js.FuncOf(func(this js.Value, args []js.Value) any {
+		drainPendingCandidates()
+		promise := pc.Call("createAnswer")
+		promise.Call("then", js.FuncOf(func(this js.Value, args []js.Value) any {
+			answer := args[0]
+			pc.Call("setLocalDescription", answer)
+			sendJSSignal("answer", "sdp", answer)
+			return nil
+		}))
 		return nil
 	}))
 }

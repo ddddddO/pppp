@@ -66,6 +66,14 @@ func handleWSPingPong(w http.ResponseWriter, r *http.Request) {
 		if waitingClient == client {
 			waitingClient = nil
 		}
+		if client.peer != nil {
+			peer := client.peer
+			client.peer = nil
+			peer.peer = nil
+			peer.role = "host"
+			waitingClient = peer
+			_ = peer.conn.WriteJSON(map[string]string{"type": "peer_left"})
+		}
 		mutex.Unlock()
 	}()
 
