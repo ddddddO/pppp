@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="ja">
+<html lang="en">
 <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -94,6 +94,22 @@
         }
         #messages li { padding: 9px 11px; border-radius: 8px; background: #293548; }
         .hint { font-size: .9rem; }
+        .repo-link {
+            display: inline-flex;
+            align-items: center;
+            gap: 8px;
+            color: #cbd5e1;
+            text-decoration: none;
+        }
+        .repo-link:hover { color: #fff; }
+        .repo-link svg {
+            display: block;
+            flex: none;
+            width: 20px;
+            height: 20px;
+            fill: currentColor;
+        }
+        footer { margin-top: 20px; text-align: center; }
         @media (max-width: 520px) {
             body { padding: 20px 14px; }
             .row { flex-direction: column; }
@@ -107,44 +123,52 @@
 <body>
     <main>
         <h1>ppChat</h1>
-        <p>WebRTC DataChannelを使ったP2Pチャットです。CLI版のppchatとも同じルームで接続できます。</p>
+        <p>A peer-to-peer chat using WebRTC DataChannels. You can connect to the same room as the ppchat CLI.</p>
 
-        <section class="connection" aria-label="接続設定">
-            <label for="room">ルーム名</label>
+        <section class="connection" aria-label="Connection settings">
+            <label for="room">Room name</label>
             <div class="row">
                 <input id="room" type="text" autocomplete="off" maxlength="128" placeholder="room1">
-                <button id="connect" type="button">接続</button>
+                <button id="connect" type="button">Connect</button>
             </div>
             <p id="status" role="status" aria-live="polite"></p>
         </section>
 
-        <section class="connection" aria-label="接続中のルーム一覧">
+        <section class="connection" aria-label="Active rooms">
             <div class="row">
-                <h2>接続中のルーム</h2>
-                <button id="refresh-rooms" type="button">更新</button>
+                <h2>Active Rooms</h2>
+                <button id="refresh-rooms" type="button">Refresh</button>
             </div>
-            <p id="room-list-status" role="status" aria-live="polite">ルーム一覧を取得中...</p>
+            <p id="room-list-status" role="status" aria-live="polite">Loading room list...</p>
             <ul id="rooms"></ul>
-            <p class="hint">空きありのルームの「接続」を押すと、ルーム名が入力欄に反映され、そのまま接続を開始します。満室のルームには接続できません。接続中のルーム名は公開一覧に表示されるため、秘密情報や個人情報を含めないでください。</p>
+            <p class="hint">Click "Connect" on an available room to fill in its name and connect. Full rooms cannot be joined. Active room names are publicly listed, so do not use confidential or personal information.</p>
         </section>
 
-        <section class="chat" aria-label="チャット">
+        <section class="chat" aria-label="Chat">
             <ol id="messages" aria-live="polite"></ol>
             <form class="row" onsubmit="return false">
-                <input id="message" type="text" autocomplete="off" placeholder="メッセージを入力">
-                <button id="send" type="button">送信</button>
+                <input id="message" type="text" autocomplete="off" placeholder="Type a message">
+                <button id="send" type="button">Send</button>
             </form>
         </section>
 
-        <p class="hint">接続相手にも同じルーム名を入力してもらってください。CLI版は <code>ppchat -room ルーム名</code> で接続できます。</p>
+        <p class="hint">Ask your peer to connect using the same room name. To connect with the CLI, run <code>ppchat -room ROOM_NAME</code>.</p>
     </main>
+    <footer>
+        <a class="repo-link" href="https://github.com/ddddddO/pppp" target="_blank" rel="noopener noreferrer" aria-label="View source on GitHub">
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M12 0C5.37 0 0 5.37 0 12c0 5.3 3.438 9.8 8.205 11.387.6.113.82-.258.82-.577v-2.234c-3.338.726-4.043-1.416-4.043-1.416-.546-1.387-1.333-1.756-1.333-1.756-1.09-.745.083-.729.083-.729 1.205.084 1.84 1.237 1.84 1.237 1.07 1.834 2.807 1.304 3.492.997.108-.775.418-1.305.762-1.605-2.665-.3-5.466-1.334-5.466-5.93 0-1.31.467-2.38 1.235-3.22-.135-.303-.54-1.523.105-3.176 0 0 1.005-.322 3.3 1.23.96-.267 1.98-.4 3-.405 1.02.005 2.04.138 3 .405 2.28-1.552 3.285-1.23 3.285-1.23.645 1.653.24 2.873.12 3.176.765.84 1.23 1.91 1.23 3.22 0 4.61-2.805 5.625-5.475 5.92.435.375.81 1.096.81 2.22v3.293c0 .32.21.694.825.576A12.002 12.002 0 0 0 24 12c0-6.63-5.37-12-12-12z"/>
+            </svg>
+            GitHub
+        </a>
+    </footer>
     <script src="../wasm_exec.js"></script>
     <script>
         const go = new Go();
         WebAssembly.instantiateStreaming(fetch("main.wasm"), go.importObject)
             .then(({ instance }) => go.run(instance))
             .catch((error) => {
-                document.getElementById("status").textContent = `WASMを起動できませんでした: ${error}`;
+                document.getElementById("status").textContent = `Failed to start WASM: ${error}`;
             });
     </script>
 </body>

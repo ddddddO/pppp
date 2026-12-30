@@ -106,7 +106,7 @@ sequenceDiagram
 
 Browser version: https://ddddddo.github.io/pppp/ppchat/
 
-ブラウザ版では、接続中ルームの一覧と空き状況（1/2人は空きあり、2/2人は満室）を表示します。ページ読み込み時に取得し、画面の更新ボタンで再取得できます。ルーム名は公開一覧に表示されるため、秘密情報や個人情報を含めないでください。
+The browser version lists active rooms and their availability (1/2 clients means available; 2/2 means full). The list is fetched when the page loads and can be refreshed with the Refresh button. Room names appear in the public list, so do not include confidential or personal information.
 
 ### Installation
 ```console
@@ -125,7 +125,7 @@ ppchat -room test-room1
 ppchat -room test-room1
 ```
 
-- 接続中のルーム一覧
+- List active rooms
 
 ```console
 ppchat -list-rooms
@@ -159,11 +159,11 @@ ppchat -list-rooms
 +----------------------------------------------------------+
 ```
 
-1. シグナリングサーバーへ接続し、ルーム内の相手を見つける
-1. Offer/AnswerとICE Candidateを交換する。STUNによる候補収集とICEの疎通確認はこの交渉中に並行して進む
-1. ICEで経路が確立すると、DataChannelでP2P通信を行う
+1. Connect to the signaling server and find a peer in the room.
+1. Exchange the Offer/Answer and ICE Candidates. STUN candidate gathering and ICE connectivity checks happen alongside this negotiation.
+1. Once ICE establishes a route, communicate peer-to-peer over the DataChannel.
 
-#### シーケンス図
+#### Sequence diagram
 
 ```mermaid
 sequenceDiagram
@@ -172,39 +172,39 @@ sequenceDiagram
     participant G as ppchat Guest
     participant STUN as Google STUN
 
-    H->>S: WebSocket接続（room）
-    G->>S: WebSocket接続（room）
-    loop 相手を見つけるまで（2秒ごとに再送）
+    H->>S: WebSocket connection (room)
+    G->>S: WebSocket connection (room)
+    loop Until a peer is found (retry every 2 seconds)
         H->>S: hello
         G->>S: hello
     end
-    S-->>H: Guestのhelloを中継
-    S-->>G: Hostのhelloを中継
-    Note over H,G: Sender IDを比較し、HostとGuestを決定
+    S-->>H: Relay Guest hello
+    S-->>G: Relay Host hello
+    Note over H,G: Compare sender IDs to determine Host and Guest
 
-    H->>H: DataChannel作成、Offer作成・ローカル記述設定
-    Note over H,G: SDP交換とICE候補の収集・交換は一部並行して進む
-    par SDPの交換
+    H->>H: Create DataChannel and Offer; set local description
+    Note over H,G: SDP exchange and ICE candidate gathering/exchange partly overlap
+    par SDP exchange
         H->>S: Offer（SDP）
         S-->>G: Offer（SDP）
-        G->>G: Offerを設定、Answer作成・ローカル記述設定
+        G->>G: Set Offer; create Answer and set local description
         G->>S: Answer（SDP）
         S-->>H: Answer（SDP）
-    and ICE候補の収集・交換
+    and ICE candidate gathering and exchange
         H->>STUN: STUN Binding Request
-        STUN-->>H: 公開側アドレス候補
-        H->>S: ICE Candidate（個別に送信）
+        STUN-->>H: Server-reflexive address candidate
+        H->>S: ICE Candidate (sent individually)
         S-->>G: ICE Candidate
         G->>STUN: STUN Binding Request
-        STUN-->>G: 公開側アドレス候補
-        G->>S: ICE Candidate（個別に送信）
+        STUN-->>G: Server-reflexive address candidate
+        G->>S: ICE Candidate (sent individually)
         S-->>H: ICE Candidate
     end
-    Note over H,G: Candidateは見つかり次第交換され、実際の順序はこの図と異なる場合がある
-    H->>G: ICE疎通確認（STUN）
-    G->>H: ICE疎通確認（STUN）
-    H-->>G: DataChannelでチャットメッセージ
-    G-->>H: DataChannelでチャットメッセージ
+    Note over H,G: Candidates are exchanged as they are found; the actual order may differ
+    H->>G: ICE connectivity check (STUN)
+    G->>H: ICE connectivity check (STUN)
+    H-->>G: Chat message over DataChannel
+    G-->>H: Chat message over DataChannel
 ```
 
 ## Note

@@ -101,7 +101,7 @@ func main() {
 		return nil
 	})))
 
-	setStatus("ルームを選んで接続してください")
+	setStatus("Choose a room and connect.")
 	messageInput.Set("disabled", true)
 	sendButton.Set("disabled", true)
 	setupRoomListCallbacks()
@@ -123,7 +123,7 @@ func refreshRooms() {
 		return
 	}
 	roomFetchPending = true
-	roomListStatus.Set("textContent", "ルーム一覧を取得中...")
+	roomListStatus.Set("textContent", "Loading room list...")
 	fetchOptions := js.ValueOf(map[string]any{"cache": "no-store"})
 	promise := js.Global().Call("fetch", roomsAPIURL, fetchOptions)
 	promise.Call("then", roomFetchResolved, roomFetchRejected)
@@ -134,7 +134,7 @@ func setupRoomListCallbacks() {
 		response := args[0]
 		if !response.Get("ok").Bool() {
 			roomFetchPending = false
-			roomListStatus.Set("textContent", fmt.Sprintf("ルーム一覧の取得に失敗しました（HTTP %d）", response.Get("status").Int()))
+			roomListStatus.Set("textContent", fmt.Sprintf("Failed to load rooms (HTTP %d).", response.Get("status").Int()))
 			return nil
 		}
 		response.Call("json").Call("then", roomJSONResolved, roomJSONRejected)
@@ -142,7 +142,7 @@ func setupRoomListCallbacks() {
 	}))
 	roomFetchRejected = keep(js.FuncOf(func(this js.Value, args []js.Value) any {
 		roomFetchPending = false
-		roomListStatus.Set("textContent", "ルーム一覧を取得できません。サーバーまたは通信状態を確認してください")
+		roomListStatus.Set("textContent", "Could not load rooms. Check the server or your network connection.")
 		return nil
 	}))
 	roomJSONResolved = keep(js.FuncOf(func(this js.Value, args []js.Value) any {
@@ -150,7 +150,7 @@ func setupRoomListCallbacks() {
 		encoded := js.Global().Get("JSON").Call("stringify", args[0]).String()
 		var rooms []roomInfo
 		if err := json.Unmarshal([]byte(encoded), &rooms); err != nil {
-			roomListStatus.Set("textContent", "ルーム一覧の応答を読み取れませんでした")
+			roomListStatus.Set("textContent", "Could not read the room list response.")
 			return nil
 		}
 		renderRooms(rooms)
@@ -158,7 +158,7 @@ func setupRoomListCallbacks() {
 	}))
 	roomJSONRejected = keep(js.FuncOf(func(this js.Value, args []js.Value) any {
 		roomFetchPending = false
-		roomListStatus.Set("textContent", "ルーム一覧の応答を読み取れませんでした")
+		roomListStatus.Set("textContent", "Could not read the room list response.")
 		return nil
 	}))
 }
@@ -168,7 +168,7 @@ func renderRooms(rooms []roomInfo) {
 		roomList.Call("removeChild", roomList.Get("firstChild"))
 	}
 	if len(rooms) == 0 {
-		roomListStatus.Set("textContent", "現在、接続中のルームはありません")
+		roomListStatus.Set("textContent", "There are no active rooms.")
 		return
 	}
 
@@ -179,15 +179,15 @@ func renderRooms(rooms []roomInfo) {
 		status := document.Call("createElement", "span")
 		status.Get("classList").Call("add", "room-status")
 		if room.Available {
-			status.Set("textContent", fmt.Sprintf("待機中（%d/2・空きあり）", room.Connected))
+			status.Set("textContent", fmt.Sprintf("Waiting (%d/2 · available)", room.Connected))
 			status.Get("classList").Call("add", "available")
 		} else {
-			status.Set("textContent", fmt.Sprintf("満室（%d/2）", room.Connected))
+			status.Set("textContent", fmt.Sprintf("Full (%d/2)", room.Connected))
 			status.Get("classList").Call("add", "full")
 		}
 		selectButton := document.Call("createElement", "button")
 		selectButton.Set("type", "button")
-		selectButton.Set("textContent", "接続")
+		selectButton.Set("textContent", "Connect")
 		selectButton.Call("setAttribute", "data-room", room.Room)
 		selectButton.Set("disabled", !room.Available)
 
@@ -196,13 +196,13 @@ func renderRooms(rooms []roomInfo) {
 		item.Call("appendChild", selectButton)
 		roomList.Call("appendChild", item)
 	}
-	roomListStatus.Set("textContent", fmt.Sprintf("%d件の接続中ルーム", len(rooms)))
+	roomListStatus.Set("textContent", fmt.Sprintf("%d active room(s)", len(rooms)))
 }
 
 func connect() {
 	roomID = strings.TrimSpace(roomInput.Get("value").String())
 	if roomID == "" {
-		setStatus("ルーム名を入力してください")
+		setStatus("Enter a room name.")
 		return
 	}
 	if !peerConnection.IsUndefined() && !peerConnection.IsNull() {
@@ -217,12 +217,12 @@ func connect() {
 	role = ""
 	remoteDescSet = false
 	pendingICE = nil
-	setStatus("シグナリングサーバーに接続中...")
+	setStatus("Connecting to the signaling server...")
 
 	connectURL := defaultSignalingURL + "?room=" + url.QueryEscape(roomID)
 	webSocket = js.Global().Get("WebSocket").New(connectURL)
 	webSocket.Set("onopen", keep(js.FuncOf(func(this js.Value, args []js.Value) any {
-		setStatus("相手を待っています...")
+		setStatus("Waiting for a peer...")
 		sendSignal("hello", "", js.Undefined())
 		helloTimer = keep(js.FuncOf(func(this js.Value, args []js.Value) any {
 			if role == "" && webSocket.Get("readyState").Int() == 1 {
@@ -238,13 +238,13 @@ func connect() {
 		return nil
 	})))
 	webSocket.Set("onerror", keep(js.FuncOf(func(this js.Value, args []js.Value) any {
-		setStatus("シグナリングサーバーへの接続に失敗しました")
+		setStatus("Could not connect to the signaling server.")
 		enableReconnect()
 		return nil
 	})))
 	webSocket.Set("onclose", keep(js.FuncOf(func(this js.Value, args []js.Value) any {
 		stopHello()
-		setStatus("シグナリング接続が切断されました。ルームを確認して再接続してください")
+		setStatus("Signaling connection closed. Check the room and reconnect.")
 		enableReconnect()
 		return nil
 	})))
@@ -271,13 +271,13 @@ func handleSignal(raw string) {
 		peerID := message.Get("senderId").String()
 		if myID < peerID {
 			role = "host"
-			setStatus("相手を発見しました。Hostとして接続を開始します...")
+			setStatus("Peer found. Starting connection as host...")
 			createPeerConnection()
 			sendSignal("hello", "", js.Undefined())
 			startOffer()
 		} else {
 			role = "guest"
-			setStatus("相手を発見しました。HostからのOfferを待っています...")
+			setStatus("Peer found. Waiting for an offer from the host...")
 			createPeerConnection()
 			sendSignal("hello", "", js.Undefined())
 		}
@@ -285,7 +285,7 @@ func handleSignal(raw string) {
 		if role == "" {
 			role = "guest"
 			stopHello()
-			setStatus("Offerを受信しました。Answerを作成しています...")
+			setStatus("Offer received. Creating an answer...")
 			createPeerConnection()
 		}
 		if role == "guest" && !message.Get("sdp").IsUndefined() {
@@ -328,11 +328,11 @@ func createPeerConnection() {
 	peerConnection.Set("oniceconnectionstatechange", keep(js.FuncOf(func(this js.Value, args []js.Value) any {
 		state := peerConnection.Get("iceConnectionState").String()
 		if state == "connected" || state == "completed" {
-			setStatus("P2P接続が確立しました")
+			setStatus("P2P connection established.")
 		} else if state == "failed" {
-			setStatus("P2P接続に失敗しました。TURN未対応のため、このネットワーク間では接続できない可能性があります")
+			setStatus("P2P connection failed. This network may require a TURN server, which is not currently supported.")
 		} else if state == "disconnected" {
-			setStatus("P2P接続が一時的に切断されました")
+			setStatus("P2P connection temporarily disconnected.")
 		}
 		return nil
 	})))
@@ -344,29 +344,29 @@ func createPeerConnection() {
 
 func setNegotiationStatus() {
 	if !dataChannel.IsUndefined() && !dataChannel.IsNull() && dataChannel.Get("readyState").String() == "open" {
-		setStatus("P2Pチャット接続完了")
+		setStatus("P2P chat connected.")
 		return
 	}
 	if !peerConnection.IsUndefined() && !peerConnection.IsNull() {
 		state := peerConnection.Get("iceConnectionState").String()
 		if state == "connected" || state == "completed" {
-			setStatus("P2P接続が確立しました")
+			setStatus("P2P connection established.")
 			return
 		}
 	}
-	setStatus("ICE接続を確認中...")
+	setStatus("Checking ICE connection...")
 }
 
 func startOffer() {
 	dataChannel = peerConnection.Call("createDataChannel", "ppchat")
 	setupDataChannel(dataChannel)
-	setStatus("Offerを作成しています...")
+	setStatus("Creating offer...")
 	promise := peerConnection.Call("createOffer")
 	then(promise, func(offer js.Value) {
-		setStatus("Offerを作成しました。ローカル記述を設定しています...")
+		setStatus("Offer created. Setting local description...")
 		setLocalDescription(offer, func() {
 			sendSignal("offer", "sdp", sessionDescriptionJSON(peerConnection.Get("localDescription")))
-			setStatus("Offerを送信しました。相手からAnswerを待っています...")
+			setStatus("Offer sent. Waiting for an answer...")
 		})
 	})
 }
@@ -419,7 +419,7 @@ func addICECandidate(candidate js.Value) {
 func setupDataChannel(channel js.Value) {
 	dataChannel = channel
 	dataChannel.Set("onopen", keep(js.FuncOf(func(this js.Value, args []js.Value) any {
-		setStatus("P2Pチャット接続完了")
+		setStatus("P2P chat connected.")
 		messageInput.Set("disabled", false)
 		sendButton.Set("disabled", false)
 		messageInput.Call("focus")
@@ -428,11 +428,11 @@ func setupDataChannel(channel js.Value) {
 	dataChannel.Set("onclose", keep(js.FuncOf(func(this js.Value, args []js.Value) any {
 		messageInput.Set("disabled", true)
 		sendButton.Set("disabled", true)
-		setStatus("チャット接続が切断されました")
+		setStatus("Chat connection closed.")
 		return nil
 	})))
 	dataChannel.Set("onmessage", keep(js.FuncOf(func(this js.Value, args []js.Value) any {
-		appendMessage("相手", args[0].Get("data").String())
+		appendMessage("Peer", args[0].Get("data").String())
 		return nil
 	})))
 }
@@ -443,7 +443,7 @@ func sendChat() {
 		return
 	}
 	dataChannel.Call("send", text)
-	appendMessage("自分", text)
+	appendMessage("You", text)
 	messageInput.Set("value", "")
 	messageInput.Call("focus")
 }
@@ -495,7 +495,7 @@ func then(promise js.Value, fulfilled func(js.Value)) {
 				message = args[0].String()
 			}
 		}
-		setStatus("WebRTCエラー: " + message)
+		setStatus("WebRTC error: " + message)
 		return nil
 	}))
 	promise.Call("then", onFulfilled).Call("catch", onRejected)

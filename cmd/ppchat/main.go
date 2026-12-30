@@ -31,15 +31,15 @@ type SignalMessage struct {
 
 func main() {
 	// 1. フラグの定義
-	serverURL := flag.String("server", "wss://pppp-9hxy.onrender.com/ws_ppchat", "シグナリングサーバーのURL")
-	roomID := flag.String("room", "room1", "接続用ルームID")
+	serverURL := flag.String("server", "wss://pppp-9hxy.onrender.com/ws_ppchat", "Signaling server URL.")
+	roomID := flag.String("room", "room1", "Room ID to join.")
 	listRooms := flag.Bool("list-rooms", false, "List active ppchat rooms and exit.")
 	debug := flag.Bool("debug", false, "Output detailed logs.")
 	flag.Parse()
 
 	if *listRooms {
 		if err := printRoomList(os.Stdout, *serverURL); err != nil {
-			log.Fatalf("[Rooms] 一覧の取得に失敗しました: %v", err)
+			log.Fatalf("[Rooms] Failed to fetch room list: %v", err)
 		}
 		return
 	}
@@ -48,18 +48,18 @@ func main() {
 
 	// 2. シグナリングサーバー (WebSocket) に接続
 	connectURL := fmt.Sprintf("%s?room=%s", *serverURL, *roomID)
-	log.Printf("[Signaling] サーバーに接続中: %s ...", connectURL)
+	log.Printf("[Signaling] Connecting to server: %s ...", connectURL)
 	wsConn, _, err := websocket.DefaultDialer.Dial(connectURL, nil)
 	if err != nil {
-		log.Fatalf("[Signaling] 接続失敗: %v", err)
+		log.Fatalf("[Signaling] Connection failed: %v", err)
 	}
 	defer wsConn.Close()
-	log.Printf("[Signaling] サーバー接続完了！(My ID: %s)", myID)
+	log.Printf("[Signaling] Connected to server (my ID: %s)", myID)
 
 	// 3. WebRTC Configuration の構築 (STUN の有無を制御)
 	var iceServers []webrtc.ICEServer
 	if *debug {
-		log.Println("[WebRTC] STUN サーバーを使用します")
+		log.Println("[WebRTC] Using STUN server")
 	}
 	iceServers = append(iceServers, webrtc.ICEServer{
 		URLs: []string{"stun:stun.l.google.com:19302"},
@@ -69,7 +69,7 @@ func main() {
 	}
 	peerConnection, err := webrtc.NewPeerConnection(config)
 	if err != nil {
-		log.Fatalf("PeerConnection 作成失敗: %v", err)
+		log.Fatalf("Failed to create PeerConnection: %v", err)
 	}
 	defer peerConnection.Close()
 
@@ -78,12 +78,12 @@ func main() {
 	peerConnection.OnICECandidate(func(c *webrtc.ICECandidate) {
 		if c == nil {
 			if *debug {
-				log.Println("[ICE] Candidate 収集完了")
+				log.Println("[ICE] Candidate gathering complete")
 			}
 			return
 		}
 		if *debug {
-			log.Printf("[ICE] Candidate 生成: %s", c.ToJSON().Candidate)
+			log.Printf("[ICE] Candidate gathered: %s", c.ToJSON().Candidate)
 
 			if cc, err := c.ToICE(); err == nil {
 				log.Printf("[debug:ICE candidate] Typ: %6s, Addr: %s:%d\n", cc.Type().String(), cc.Address(), cc.Port())
@@ -128,8 +128,8 @@ func main() {
 	setupDataChannel := func(d *webrtc.DataChannel) {
 		d.OnOpen(func() {
 			fmt.Printf("\n==================================================\n")
-			fmt.Printf("[P2P 接続完了!] データチャネル '%s' が開通しました。\n", d.Label())
-			fmt.Printf("メッセージを入力して Enter を押すと P2P 直送されます。\n")
+			fmt.Printf("[P2P connected] Data channel '%s' is open.\n", d.Label())
+			fmt.Printf("Type a message and press Enter to send it directly over P2P.\n")
 			fmt.Printf("==================================================\n> ")
 			// メインスレッドに通知
 			dcReady <- d
@@ -169,7 +169,7 @@ func main() {
 			var msg SignalMessage
 			err := wsConn.ReadJSON(&msg)
 			if err != nil {
-				log.Printf("[Signaling] 切断されました: %v", err)
+				log.Printf("[Signaling] Disconnected: %v", err)
 				return
 			}
 
@@ -186,7 +186,7 @@ func main() {
 					// ID の大小でロールを決定（タイブレーク）
 					if myID < msg.SenderID {
 						role = "host"
-						log.Printf("[Role] 私が Host (Offer側) になりました (Peer: %s)", msg.SenderID)
+						log.Printf("[Role] Acting as Host (offerer; peer: %s)", msg.SenderID)
 
 						// Hostになった時も、すれ違い防止のために相手へ hello を1回だけ返す
 						sendSignal(wsConn, &writeMu, SignalMessage{Type: "hello", Room: *roomID, SenderID: myID})
@@ -194,18 +194,18 @@ func main() {
 						// Host は DataChannel を作成して Offer を送る
 						dataChannel, err := peerConnection.CreateDataChannel("ppchat", nil)
 						if err != nil {
-							log.Printf("DataChannel 作成失敗: %v", err)
+							log.Printf("Failed to create DataChannel: %v", err)
 							return
 						}
 						setupDataChannel(dataChannel)
 
 						offer, err := peerConnection.CreateOffer(nil)
 						if err != nil {
-							log.Printf("Offer 作成失敗: %v", err)
+							log.Printf("Failed to create offer: %v", err)
 							return
 						}
 						if err := peerConnection.SetLocalDescription(offer); err != nil {
-							log.Printf("SetLocalDescription 失敗: %v", err)
+							log.Printf("SetLocalDescription failed: %v", err)
 							return
 						}
 
@@ -218,7 +218,7 @@ func main() {
 
 					} else {
 						role = "guest"
-						log.Printf("[Role] 私が Guest (Answer側) になりました (Peer: %s)", msg.SenderID)
+						log.Printf("[Role] Acting as Guest (answerer; peer: %s)", msg.SenderID)
 
 						// Host側に自分の存在を認識させるため、Guestになったら即座にhelloを打ち返す
 						sendSignal(wsConn, &writeMu, SignalMessage{Type: "hello", Room: *roomID, SenderID: myID})
@@ -231,13 +231,13 @@ func main() {
 				roleOnce.Do(func() {
 					helloTicker.Stop()
 					role = "guest"
-					log.Printf("[Role] Offerを受信したため、私が Guest (Answer側) になりました (Peer: %s)", msg.SenderID)
+					log.Printf("[Role] Received an offer; acting as Guest (answerer; peer: %s)", msg.SenderID)
 				})
 
 				if role == "guest" && msg.SDP != nil {
-					log.Println("[Guest] Offer を受信しました。Answer を返します...")
+					log.Println("[Guest] Offer received. Creating an answer...")
 					if err := peerConnection.SetRemoteDescription(*msg.SDP); err != nil {
-						log.Printf("SetRemoteDescription 失敗: %v", err)
+						log.Printf("SetRemoteDescription failed: %v", err)
 						continue
 					}
 
@@ -249,11 +249,11 @@ func main() {
 
 					answer, err := peerConnection.CreateAnswer(nil)
 					if err != nil {
-						log.Printf("CreateAnswer 失敗: %v", err)
+						log.Printf("CreateAnswer failed: %v", err)
 						continue
 					}
 					if err := peerConnection.SetLocalDescription(answer); err != nil {
-						log.Printf("SetLocalDescription 失敗: %v", err)
+						log.Printf("SetLocalDescription failed: %v", err)
 						continue
 					}
 
@@ -267,9 +267,9 @@ func main() {
 
 			case "answer":
 				if role == "host" && msg.SDP != nil {
-					log.Println("[Host] Answer を受信しました。接続を確立します...")
+					log.Println("[Host] Answer received. Establishing connection...")
 					if err := peerConnection.SetRemoteDescription(*msg.SDP); err != nil {
-						log.Printf("SetRemoteDescription 失敗: %v", err)
+						log.Printf("SetRemoteDescription failed: %v", err)
 					}
 
 					// Answer (RemoteDescription) の設定が終わったので、保留していた Candidate をまとめて追加
@@ -287,7 +287,7 @@ func main() {
 						pendingCandidates = append(pendingCandidates, *msg.Candidate)
 					} else {
 						if err := peerConnection.AddICECandidate(*msg.Candidate); err != nil {
-							log.Printf("AddICECandidate 失敗: %v", err)
+							log.Printf("AddICECandidate failed: %v", err)
 						}
 					}
 				}
@@ -296,14 +296,14 @@ func main() {
 	}()
 
 	// 6. メインスレッドの制御
-	log.Printf("[Waiting] 部屋 '%s' で相手を待っています...", *roomID)
+	log.Printf("[Waiting] Waiting for a peer in room '%s'...", *roomID)
 
 	// Ctrl+C ハンドリングをバックグラウンド化
 	go func() {
 		sigChan := make(chan os.Signal, 1)
 		signal.Notify(sigChan, syscall.SIGINT, syscall.SIGTERM)
 		<-sigChan
-		fmt.Println("\n終了します。")
+		fmt.Println("\nExiting.")
 		os.Exit(0)
 	}()
 
@@ -316,13 +316,13 @@ func main() {
 		text := strings.TrimSpace(scanner.Text())
 		if text != "" {
 			if err := dc.SendText(text); err != nil {
-				log.Printf("P2P 送信エラー: %v", err)
+				log.Printf("P2P send error: %v", err)
 			}
 		}
 		fmt.Print("> ")
 	}
 	if err := scanner.Err(); err != nil {
-		log.Printf("標準入力の読み取りエラー: %v", err)
+		log.Printf("Failed to read from standard input: %v", err)
 	}
 }
 
@@ -331,7 +331,7 @@ func sendSignal(ws *websocket.Conn, writeMu *sync.Mutex, msg SignalMessage) {
 	writeMu.Lock()
 	defer writeMu.Unlock()
 	if err := ws.WriteJSON(msg); err != nil {
-		log.Printf("[Signaling] 送信エラー: %v", err)
+		log.Printf("[Signaling] Send error: %v", err)
 	}
 }
 
@@ -363,16 +363,16 @@ func printRoomList(out io.Writer, signalingURL string) error {
 	}
 
 	if len(rooms) == 0 {
-		_, err := fmt.Fprintln(out, "接続中のルームはありません")
+		_, err := fmt.Fprintln(out, "No active rooms.")
 		return err
 	}
 	if _, err := fmt.Fprintln(out, "ROOM\tSTATUS\tCLIENTS"); err != nil {
 		return err
 	}
 	for _, room := range rooms {
-		status := "満室"
+		status := "Full"
 		if room.Available {
-			status = "空きあり"
+			status = "Available"
 		}
 		if _, err := fmt.Fprintf(out, "%s\t%s\t%d/2\n", room.Room, status, room.Connected); err != nil {
 			return err

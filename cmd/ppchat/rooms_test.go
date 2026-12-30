@@ -71,7 +71,7 @@ func TestPrintRoomList(t *testing.T) {
 	if err := printRoomList(&output, "ws"+strings.TrimPrefix(server.URL, "http")+"/ws_ppchat"); err != nil {
 		t.Fatalf("printRoomList() error = %v", err)
 	}
-	want := "ROOM\tSTATUS\tCLIENTS\navailable-room\t空きあり\t1/2\nfull-room\t満室\t2/2\n"
+	want := "ROOM\tSTATUS\tCLIENTS\navailable-room\tAvailable\t1/2\nfull-room\tFull\t2/2\n"
 	if got := output.String(); got != want {
 		t.Fatalf("printRoomList() = %q, want %q", got, want)
 	}
@@ -87,7 +87,7 @@ func TestPrintRoomListEmpty(t *testing.T) {
 	if err := printRoomList(&output, "ws"+strings.TrimPrefix(server.URL, "http")+"/ws_ppchat"); err != nil {
 		t.Fatalf("printRoomList() error = %v", err)
 	}
-	if got, want := output.String(), "接続中のルームはありません\n"; got != want {
+	if got, want := output.String(), "No active rooms.\n"; got != want {
 		t.Fatalf("printRoomList() = %q, want %q", got, want)
 	}
 }
