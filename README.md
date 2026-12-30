@@ -174,6 +174,8 @@ ppchat -list-rooms
 
 #### Sequence diagram
 
+SDP exchange and ICE candidate gathering/exchange happen concurrently. Candidates are relayed as they are gathered; the sequence below is illustrative.
+
 ```mermaid
 sequenceDiagram
     participant H as ppchat Host
@@ -190,9 +192,7 @@ sequenceDiagram
     S-->>H: Relay Guest hello
     S-->>G: Relay Host hello
     Note over H,G: Compare sender IDs to determine Host and Guest
-
     H->>H: Create DataChannel and Offer, then set local description
-    Note over H,G: SDP exchange and ICE candidate gathering/exchange happen concurrently; order is illustrative
     H->>S: Send Offer (SDP)
     S-->>G: Relay Offer (SDP)
     G->>G: Set Offer, create Answer, and set local description
@@ -206,7 +206,6 @@ sequenceDiagram
     STUN-->>G: Server-reflexive address candidate
     G->>S: Send ICE Candidate
     S-->>H: Relay ICE Candidate
-    Note over H,G: ICE candidates are relayed as they are gathered
     H->>G: ICE connectivity check (STUN)
     G->>H: ICE connectivity check (STUN)
     H-->>G: Chat message over DataChannel
