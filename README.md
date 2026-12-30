@@ -93,10 +93,13 @@ sequenceDiagram
         S-->>A: ICE Candidate
     end
     Note over A,B: Candidateは見つかり次第交換され、実際の順序はこの図と異なる場合がある
-    A->>B: ICE疎通確認（STUN）
-    B->>A: ICE疎通確認（STUN）
-    A-->>B: DataChannelでゲーム状態を送信
-    B-->>A: DataChannelでパドル状態を送信
+    A->>B: ICE疎通確認（STUN形式のBinding Requestを相手候補へ送信）
+    B->>A: ICE疎通確認（STUN形式のBinding Requestを相手候補へ送信）
+    Note over A,B: 疎通確認のSTUNパケットは相手端末との直接通信。Google STUNサーバーへの問い合わせではない
+    loop ゲームプレイ中、フレームごとに繰り返す
+        A-->>B: DataChannelでゲーム状態を送信
+        B-->>A: DataChannelでパドル状態を送信
+    end
 ```
 
 > [!NOTE]
@@ -145,6 +148,8 @@ ppchat -list-rooms
                                  |
                   1. Signaling   |   1. Signaling
                  (room / hello) |   (room / hello)
+              2. Offer/Answer & ICE Candidate exchange
+                    (relayed by Signaling Server)
                                  v
 +------------------+                    +------------------+
 |   ppchat Host    |                    |   ppchat Guest   |
@@ -187,7 +192,6 @@ sequenceDiagram
     Note over H,G: Compare sender IDs to determine Host and Guest
 
     H->>H: Create DataChannel and Offer; set local description
-    Note over H,G: SDP exchange and ICE candidate gathering/exchange partly overlap
     par SDP exchange
         H->>S: Offer（SDP）
         S-->>G: Offer（SDP）
@@ -204,6 +208,7 @@ sequenceDiagram
         G->>S: ICE Candidate (sent individually)
         S-->>H: ICE Candidate
     end
+    Note over H,G: SDP exchange and ICE candidate gathering/exchange partly overlap
     Note over H,G: Candidates are exchanged as they are found; the actual order may differ
     H->>G: ICE connectivity check (STUN)
     G->>H: ICE connectivity check (STUN)
