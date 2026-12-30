@@ -56,6 +56,46 @@ If two people connect, they can play a game of table tennis!
 
     お互いのIPアドレスとポート番号が揃ったため、ブラウザ同士が直接トンネル（DataChannel）を繋ぐ。ここから先は Render.com や Google のサーバーを一切通さず、パドル位置やボール座標などのゲームデータを直接やり取りする（P2P）
 
+#### シーケンス図（接続に成功する場合）
+
+```mermaid
+sequenceDiagram
+    participant A as Browser A (Host)
+    participant S as Signaling Server
+    participant B as Browser B (Joiner)
+    participant STUN as Google STUN
+
+    A->>S: WebSocket接続
+    S-->>A: paired(role=host)
+    A->>A: RTCPeerConnection / DataChannel作成、Offer作成・設定
+    A->>STUN: STUN Binding Request
+    STUN-->>A: 公開側アドレス候補
+    B->>S: WebSocket接続
+    S->>A: paired(role=host)
+    S-->>B: paired(role=joiner)
+    B->>B: RTCPeerConnection作成
+    Note over A,S: 以下はOfferが2人目の接続後に中継された成功例
+    A->>S: Offer（SDP）
+    S-->>B: Offer（SDP）
+    B->>B: Offerを設定、Answer作成・設定
+    B->>STUN: STUN Binding Request
+    STUN-->>B: 公開側アドレス候補
+    B->>S: Answer（SDP）
+    S-->>A: Answer（SDP）
+    A->>S: ICE Candidate（個別に送信）
+    S-->>B: ICE Candidate
+    B->>S: ICE Candidate（個別に送信）
+    S-->>A: ICE Candidate
+    Note over A,B: Candidate収集・交換はSDP交換と並行して進み、早く届いた候補は省略
+    A->>B: ICE疎通確認（STUN）
+    B->>A: ICE疎通確認（STUN）
+    A-->>B: DataChannelでゲーム状態を送信
+    B-->>A: DataChannelでパドル状態を送信
+```
+
+> [!NOTE]
+> Ping-Pongのシグナリングサーバーは、最初の接続者にもすぐ `paired(role=host)` を通知する。2人目が接続する前にHostのOfferやICE Candidateが送られると、相手がまだいないため中継されず、接続に失敗することがある。図はシグナリングが両者接続後に届いた場合を示す。
+
 ## ppChat
 
 ### Installation
@@ -103,10 +143,52 @@ ppchat -room test-room1
 +----------------------------------------------------------+
 ```
 
+#### シーケンス図
+
+```mermaid
+sequenceDiagram
+    participant H as ppchat Host
+    participant S as Signaling Server
+    participant G as ppchat Guest
+    participant STUN as Google STUN
+
+    H->>S: WebSocket接続（room）
+    G->>S: WebSocket接続（room）
+    loop 相手を見つけるまで（2秒ごとに再送）
+        H->>S: hello
+        G->>S: hello
+    end
+    S-->>H: Guestのhelloを中継
+    S-->>G: Hostのhelloを中継
+    Note over H,G: Sender IDを比較し、HostとGuestを決定
+
+    H->>H: DataChannel作成、Offer作成・設定
+    H->>STUN: STUN Binding Request
+    STUN-->>H: 公開側アドレス候補
+    H->>S: Offer（SDP）
+    S-->>G: Offer（SDP）
+    G->>G: Offerを設定、Answer作成・設定
+    G->>STUN: STUN Binding Request
+    STUN-->>G: 公開側アドレス候補
+    G->>S: Answer（SDP）
+    S-->>H: Answer（SDP）
+
+    H->>S: ICE Candidate（個別に送信）
+    S-->>G: ICE Candidate
+    G->>S: ICE Candidate（個別に送信）
+    S-->>H: ICE Candidate
+    Note over H,G: Candidate収集・交換はSDP交換と並行して進む
+    H->>G: ICE疎通確認（STUN）
+    G->>H: ICE疎通確認（STUN）
+    H-->>G: DataChannelでチャットメッセージ
+    G-->>H: DataChannelでチャットメッセージ
+```
+
 ## Note
 - シグナリングサーバーをホストしてるサービス(https://dashboard.render.com/project)
     - しばらく音沙汰ないとインスタンスが落ちるから、その状態でリクエスト受けると立ち上げで時間かかるのでレスポンスも遅くなるとのこと
 - [UDPホールパンチングのメモ](https://github.com/ddddddO/work/issues/63)
+- ICE（Interactive Connectivity Establishment）は、WebRTCで通信経路を見つける仕組み。各端末がローカルアドレスやSTUNで得た公開側アドレスなどの候補（ICE Candidate）を集め、シグナリング経由で交換し、候補間の疎通確認を行って利用する経路を選ぶ。この実装ではSTUNを使い、TURNリレーは設定していない
 - パケットキャプチャ
     ```console
     sudo tcpdump -U -i any -w - | /mnt/c/Program\ Files/Wireshark/Wireshark.exe -k -i -
@@ -116,7 +198,9 @@ ppchat -room test-room1
         - stunサーバー(google)へのリクエスト: 自分のパブリックIPとポート番号の確認
         - peerへのリクエスト: 通信先候補のホールパンチングと疎通確認
             - [RFCはこのあたり](https://tex2e.github.io/rfc-translater/html/rfc8445.html#2-2--Connectivity-Checks)
+- STUN は NAT越え候補の発見と疎通確認を支援するが、対称NAT等では接続できない場合がある。確実な到達性が必要な場合は TURN リレーを併用する
 - IPv6ではstunサーバーとシグナリングサーバーは不要になるか？
-    - 各々でグローバルなIPを持てるのでstunサーバーは不要
-    - しかし、相手のIPとポートを知る必要があるので、シグナリングサーバーは必要
-    - また、IPv6でNATは必要ないがファイアウォールはあるため、ファイアウォールを突破するためにホールパンチは必要
+    - 各端末がグローバルユニキャストアドレスを直接持つ場合、STUNサーバーによる公開アドレスの発見は通常不要
+    - 一方、相手のIPアドレスや候補、Offer/Answerを知る仕組みが別途必要であり、この実装ではシグナリングサーバーがその役割を担う
+    - 相手のアドレスをメールやQRコード等で直接共有できる構成ならシグナリングサーバーは不要になる可能性がある
+    - IPv6では通常NAT越えのホールパンチングは不要だが、ファイアウォールが直接通信を制限する場合はICEの疎通確認が必要になる。状態管理型のファイアウォールでは、この通信によって一時的に通信が許可されることがあるが、厳しい制限がある場合はTURNリレー等が必要
