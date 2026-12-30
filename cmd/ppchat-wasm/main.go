@@ -93,11 +93,11 @@ func main() {
 	})))
 	roomList.Set("onclick", keep(js.FuncOf(func(this js.Value, args []js.Value) any {
 		target := args[0].Get("target").Call("closest", "button[data-room]")
-		if target.IsNull() || target.IsUndefined() || target.Get("disabled").Bool() {
+		if target.IsNull() || target.IsUndefined() || target.Get("disabled").Bool() || connectButton.Get("disabled").Bool() {
 			return nil
 		}
 		roomInput.Set("value", target.Call("getAttribute", "data-room").String())
-		roomInput.Call("focus")
+		connect()
 		return nil
 	})))
 
@@ -187,7 +187,7 @@ func renderRooms(rooms []roomInfo) {
 		}
 		selectButton := document.Call("createElement", "button")
 		selectButton.Set("type", "button")
-		selectButton.Set("textContent", "選択")
+		selectButton.Set("textContent", "接続")
 		selectButton.Call("setAttribute", "data-room", room.Room)
 		selectButton.Set("disabled", !room.Available)
 
