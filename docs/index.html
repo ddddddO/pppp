@@ -15,13 +15,32 @@
         #gameCanvas {
             border: 2px solid white;
             max-width: 100vw;
-            max-height: 70vh;
+            max-height: 65vh;
+            display: block;
+            margin: 0 auto;
             touch-action: none; /* スマホのスクロール・ピンチズームを防止 */
+        }
+        #touchControl {
+            display: none;
+        }
+        @media (max-width: 768px) {
+            #touchControl {
+                display: flex;
+                height: 25vh;
+                min-height: 90px;
+                align-items: center;
+                justify-content: center;
+                color: #aaa;
+                touch-action: none;
+                user-select: none;
+                -webkit-user-select: none;
+            }
         }
     </style>
 </head>
 <body>
     <canvas id="gameCanvas" width="800" height="400"></canvas>
+    <div id="touchControl">Drag here to move your paddle</div>
 
     <script src="wasm_exec.js"></script>
     <script>

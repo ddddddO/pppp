@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"math"
 	"math/rand"
 	"syscall/js"
 )
@@ -13,6 +14,11 @@ const (
 	paddleWidth  = 10.0
 	paddleHeight = 80.0
 	ballSize     = 10.0
+
+	initialBallSpeedX = 4.0
+	initialBallSpeedY = 4.0
+	ballSpeedIncrease = 1.05
+	maxBallSpeed      = 12.0
 )
 
 var (
@@ -31,8 +37,8 @@ var (
 
 	ballX  = canvasWidth / 2
 	ballY  = canvasHeight / 2
-	ballVX = 4.0
-	ballVY = 4.0
+	ballVX = initialBallSpeedX
+	ballVY = initialBallSpeedY
 
 	leftScore  int
 	rightScore int
@@ -291,24 +297,46 @@ func setupInputHandlers() {
 	}))
 
 	handleTouch := js.FuncOf(func(this js.Value, args []js.Value) any {
-		e := args[0]
-		e.Call("preventDefault")
-		touches := e.Get("touches")
-		if touches.Get("length").Int() > 0 {
-			touch := touches.Index(0)
-			rect := canvas.Call("getBoundingClientRect")
-			clientY := touch.Get("clientY").Float()
-			rectTop := rect.Get("top").Float()
-			rectHeight := rect.Get("height").Float()
-			scaleY := canvasHeight / rectHeight
-			myPaddleY = (clientY-rectTop)*scaleY - (paddleHeight / 2)
-			clampPaddle()
-		}
+		handlePaddleTouch(args[0], false)
+		return nil
+	})
+	controlArea := doc.Call("getElementById", "touchControl")
+	handleControlTouch := js.FuncOf(func(this js.Value, args []js.Value) any {
+		handlePaddleTouch(args[0], true)
 		return nil
 	})
 
-	canvas.Call("addEventListener", "touchstart", handleTouch, map[string]any{"passive": false})
-	canvas.Call("addEventListener", "touchmove", handleTouch, map[string]any{"passive": false})
+	for _, eventName := range []string{"touchstart", "touchmove"} {
+		canvas.Call("addEventListener", eventName, handleTouch, map[string]any{"passive": false})
+		controlArea.Call("addEventListener", eventName, handleControlTouch, map[string]any{"passive": false})
+	}
+}
+
+func handlePaddleTouch(e js.Value, controlArea bool) {
+	e.Call("preventDefault")
+	touches := e.Get("touches")
+	if touches.Get("length").Int() == 0 {
+		return
+	}
+
+	touch := touches.Index(0)
+	rect := e.Get("currentTarget").Call("getBoundingClientRect")
+	clientY := touch.Get("clientY").Float()
+	rectTop := rect.Get("top").Float()
+	rectHeight := rect.Get("height").Float()
+	if controlArea {
+		position := (clientY - rectTop) / rectHeight
+		if position < 0 {
+			position = 0
+		} else if position > 1 {
+			position = 1
+		}
+		myPaddleY = position * (canvasHeight - paddleHeight)
+	} else {
+		scaleY := canvasHeight / rectHeight
+		myPaddleY = (clientY-rectTop)*scaleY - (paddleHeight / 2)
+	}
+	clampPaddle()
 }
 
 func clampPaddle() {
@@ -343,6 +371,7 @@ func update() {
 		// 左パドル（Host自身）：厳密に判定
 		if ballX <= paddleWidth &&
 			ballY+ballSize >= myPaddleY && ballY <= myPaddleY+paddleHeight {
+			increaseBallSpeed()
 			ballVX *= -1
 			ballX = paddleWidth // すり抜け防止の補正
 		}
@@ -351,6 +380,7 @@ func update() {
 		if ballX >= canvasWidth-paddleWidth-ballSize &&
 			ballY+ballSize >= peerPaddleY &&
 			ballY <= peerPaddleY+paddleHeight {
+			increaseBallSpeed()
 			ballVX *= -1
 			ballX = canvasWidth - paddleWidth - ballSize // すり抜け防止の補正
 		}
@@ -371,12 +401,24 @@ func update() {
 func resetBall(dirX float64) {
 	ballX = canvasWidth / 2
 	ballY = canvasHeight / 2
-	ballVX = 4.0 * dirX
+	ballVX = initialBallSpeedX * dirX
 	if rand.Intn(2) == 0 {
-		ballVY = 4.0
+		ballVY = initialBallSpeedY
 	} else {
-		ballVY = -4.0
+		ballVY = -initialBallSpeedY
 	}
+}
+
+func increaseBallSpeed() {
+	speed := math.Hypot(ballVX, ballVY)
+	if speed >= maxBallSpeed {
+		return
+	}
+
+	newSpeed := math.Min(speed*ballSpeedIncrease, maxBallSpeed)
+	scale := newSpeed / speed
+	ballVX *= scale
+	ballVY *= scale
 }
 
 func draw() {
