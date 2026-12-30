@@ -29,14 +29,14 @@ If two people connect, they can play a game of table tennis!
    |       +----------------> [ Signaling Server ] <----------------+       |
    |                            (Render.com)                                |
    |                                                                        |
-   |                  3. Discover Public IP/Port (UDP)                      |
-   +------------------------> [   STUN Server    ] <------------------------+
-   |                            (Google STUN)                               |
-   |                                                                        |
-   |                  4. Exchange IP/Port Info (ICE Candidate)              |
+   |                  3. Offer/Answer & ICE Candidate exchange              |
    |   +--------------------> [ Signaling Server ] -------------------+     |
    |   |                        (Render.com)                          |     |
    |   +<-------------------------------------------------------------+     |
+   |                                                                        |
+   |                  4. STUN candidate gathering (UDP)                     |
+   +------------------------> [   STUN Server    ] <------------------------+
+   |                            (Google STUN)                               |
    |                                                                        |
    |                  5. Direct P2P Game Data (WebRTC)                      |
    +========================================================================+
@@ -44,19 +44,19 @@ If two people connect, they can play a game of table tennis!
 
 1. ゲーム本体（WASM）のダウンロード
 1. マッチングとシグナリング接続の確立
-1. 自分のパブリックIP・ポート番号の確認
+1. WebRTCの接続交渉を開始
 
-    各ブラウザが自動的に STUN サーバーに問い合わせる
+    HostがOfferを作成してシグナリングサーバー経由でGuestに送り、GuestはAnswerを返す。PeerConnectionでローカル記述を設定するとICE Candidateの収集が始まり、Candidateも見つかり次第シグナリングサーバー経由で交換される（trickle ICE）。この交換と候補収集は一部並行して進む
 
-1. IP・ポート情報（ICE Candidate / SDP）の交換
+1. ICEによる経路の確認
 
-    3で判明した自分のパブリックIP・ポート番号や通信設定（SDP / ICE Candidate）を、シグナリングサーバーをバケツリレーして相手のブラウザに届ける（WebSocket経由）
+    STUNサーバーへの問い合わせで得た候補などを使い、交換した候補間の疎通確認を行ってICEが利用可能な経路を選ぶ。この確認もOffer/AnswerやCandidate交換と一部並行して進む
 
 1. WebRTC による P2P 直接通信の開始 
 
-    お互いのIPアドレスとポート番号が揃ったため、ブラウザ同士が直接トンネル（DataChannel）を繋ぐ。ここから先は Render.com や Google のサーバーを一切通さず、パドル位置やボール座標などのゲームデータを直接やり取りする（P2P）
+    ICEで接続が成立すると、ブラウザ同士がDataChannelでゲームデータを直接やり取りする。通常のP2Pデータ通信はシグナリングサーバーやSTUNサーバーを経由しない
 
-#### シーケンス図（接続に成功する場合）
+#### シーケンス図（接続に成功する場合・概略）
 
 ```mermaid
 sequenceDiagram
@@ -67,26 +67,30 @@ sequenceDiagram
 
     A->>S: WebSocket接続
     S-->>A: paired(role=host)
-    A->>A: RTCPeerConnection / DataChannel作成、Offer作成・設定
-    A->>STUN: STUN Binding Request
-    STUN-->>A: 公開側アドレス候補
+    A->>A: RTCPeerConnection / DataChannel作成、createOffer開始（非同期）
     B->>S: WebSocket接続
     S->>A: paired(role=host)
     S-->>B: paired(role=joiner)
     B->>B: RTCPeerConnection作成
-    Note over A,S: 以下はOfferが2人目の接続後に中継された成功例
-    A->>S: Offer（SDP）
-    S-->>B: Offer（SDP）
-    B->>B: Offerを設定、Answer作成・設定
-    B->>STUN: STUN Binding Request
-    STUN-->>B: 公開側アドレス候補
-    B->>S: Answer（SDP）
-    S-->>A: Answer（SDP）
-    A->>S: ICE Candidate（個別に送信）
-    S-->>B: ICE Candidate
-    B->>S: ICE Candidate（個別に送信）
-    S-->>A: ICE Candidate
-    Note over A,B: Candidate収集・交換はSDP交換と並行して進み、早く届いた候補は省略
+    A->>A: Offerを設定して送信、ICE候補収集開始
+    Note over A,B: この成功例ではOffer作成が2人目の接続後に完了。実際のタイミングは非同期
+    par SDPの交換
+        A->>S: Offer（SDP）
+        S-->>B: Offer（SDP）
+        B->>B: Offerを設定、Answer作成・設定
+        B->>S: Answer（SDP）
+        S-->>A: Answer（SDP）
+    and ICE候補の収集・交換（ローカル記述設定後）
+        A->>STUN: STUN Binding Request
+        STUN-->>A: 公開側アドレス候補
+        A->>S: ICE Candidate（個別に送信）
+        S-->>B: ICE Candidate
+        B->>STUN: STUN Binding Request
+        STUN-->>B: 公開側アドレス候補
+        B->>S: ICE Candidate（個別に送信）
+        S-->>A: ICE Candidate
+    end
+    Note over A,B: Candidateは見つかり次第交換され、実際の順序はこの図と異なる場合がある
     A->>B: ICE疎通確認（STUN）
     B->>A: ICE疎通確認（STUN）
     A-->>B: DataChannelでゲーム状態を送信
@@ -94,7 +98,7 @@ sequenceDiagram
 ```
 
 > [!NOTE]
-> Ping-Pongのシグナリングサーバーは、最初の接続者にもすぐ `paired(role=host)` を通知する。2人目が接続する前にHostのOfferやICE Candidateが送られると、相手がまだいないため中継されず、接続に失敗することがある。図はシグナリングが両者接続後に届いた場合を示す。
+> Ping-Pongのシグナリングサーバーは、最初の接続者にもすぐ `paired(role=host)` を通知する。Hostはその直後にOffer作成を始めるため、OfferやICE Candidateが2人目の接続前に送られると中継されず、接続に失敗することがある。図は必要なシグナリングが相手接続後に届いた成功例を簡略化して示す。
 
 ## ppChat
 
@@ -123,8 +127,8 @@ ppchat -room test-room1
                     |  (WebSocket / Room Mgmt) |
                     +------------+-------------+
                                  |
-                  2. Signaling   |   2. Signaling
-              (Offer/Answer/ICE) |   (Offer/Answer/ICE)
+                  1. Signaling   |   1. Signaling
+                 (room / hello) |   (room / hello)
                                  v
 +------------------+                    +------------------+
 |   ppchat Host    |                    |   ppchat Guest   |
@@ -135,13 +139,17 @@ ppchat -room test-room1
      |             (WebRTC DataChannel)                 |
      |            [Encrypted Chat Data]                 |
      |                                                  |
-     | 1. Query Public IP            1. Query Public IP |
+     | ICE candidate gathering       ICE candidate gathering
      v                                                  v
 +----------------------------------------------------------+
 |                       STUN Server                        |
 |                (e.g., stun.l.google.com)                 |
 +----------------------------------------------------------+
 ```
+
+1. シグナリングサーバーへ接続し、ルーム内の相手を見つける
+1. Offer/AnswerとICE Candidateを交換する。STUNによる候補収集とICEの疎通確認はこの交渉中に並行して進む
+1. ICEで経路が確立すると、DataChannelでP2P通信を行う
 
 #### シーケンス図
 
@@ -162,22 +170,25 @@ sequenceDiagram
     S-->>G: Hostのhelloを中継
     Note over H,G: Sender IDを比較し、HostとGuestを決定
 
-    H->>H: DataChannel作成、Offer作成・設定
-    H->>STUN: STUN Binding Request
-    STUN-->>H: 公開側アドレス候補
-    H->>S: Offer（SDP）
-    S-->>G: Offer（SDP）
-    G->>G: Offerを設定、Answer作成・設定
-    G->>STUN: STUN Binding Request
-    STUN-->>G: 公開側アドレス候補
-    G->>S: Answer（SDP）
-    S-->>H: Answer（SDP）
-
-    H->>S: ICE Candidate（個別に送信）
-    S-->>G: ICE Candidate
-    G->>S: ICE Candidate（個別に送信）
-    S-->>H: ICE Candidate
-    Note over H,G: Candidate収集・交換はSDP交換と並行して進む
+    H->>H: DataChannel作成、Offer作成・ローカル記述設定
+    Note over H,G: SDP交換とICE候補の収集・交換は一部並行して進む
+    par SDPの交換
+        H->>S: Offer（SDP）
+        S-->>G: Offer（SDP）
+        G->>G: Offerを設定、Answer作成・ローカル記述設定
+        G->>S: Answer（SDP）
+        S-->>H: Answer（SDP）
+    and ICE候補の収集・交換
+        H->>STUN: STUN Binding Request
+        STUN-->>H: 公開側アドレス候補
+        H->>S: ICE Candidate（個別に送信）
+        S-->>G: ICE Candidate
+        G->>STUN: STUN Binding Request
+        STUN-->>G: 公開側アドレス候補
+        G->>S: ICE Candidate（個別に送信）
+        S-->>H: ICE Candidate
+    end
+    Note over H,G: Candidateは見つかり次第交換され、実際の順序はこの図と異なる場合がある
     H->>G: ICE疎通確認（STUN）
     G->>H: ICE疎通確認（STUN）
     H-->>G: DataChannelでチャットメッセージ
@@ -189,6 +200,14 @@ sequenceDiagram
     - しばらく音沙汰ないとインスタンスが落ちるから、その状態でリクエスト受けると立ち上げで時間かかるのでレスポンスも遅くなるとのこと
 - [UDPホールパンチングのメモ](https://github.com/ddddddO/work/issues/63)
 - ICE（Interactive Connectivity Establishment）は、WebRTCで通信経路を見つける仕組み。各端末がローカルアドレスやSTUNで得た公開側アドレスなどの候補（ICE Candidate）を集め、シグナリング経由で交換し、候補間の疎通確認を行って利用する経路を選ぶ。この実装ではSTUNを使い、TURNリレーは設定していない
+- シグナリングサーバーがあるならSTUNサーバーは不要か？
+    - 役割が異なる。シグナリングサーバーはOffer/AnswerやICE Candidateを相手に中継するが、WebSocket接続で見える送信元アドレス・ポートはTCPのものであり、NAT配下のUDP通信で相手から到達できるアドレス・ポートと同じとは限らない
+    - STUNはUDPで外部から見えるアドレス・ポートを調べ、ICE Candidateとして接続候補に加えるのを助ける。一般的なIPv4 NAT配下の端末同士では、STUNがないと利用可能な候補が足りず直接接続できない場合があるため、接続成功率を高める目的で使う
+    - STUNは必須ではなく、同一LAN内や公開アドレス・適切なポート転送がある環境では、STUNなしでも接続できる場合がある。またSTUNだけで接続が保証されるわけではない。この実装にはTURNがないため、直接接続できないネットワークでは接続に失敗する
+    - 参考:
+        - [WebRTC.org: Peer connections — SignalingとICE Candidate交換](https://webrtc.org/getting-started/peer-connections)
+        - [RFC 8445: Interactive Connectivity Establishment (ICE)](https://www.rfc-editor.org/rfc/rfc8445.html)
+        - [RFC 8489: Session Traversal Utilities for NAT (STUN)](https://www.rfc-editor.org/rfc/rfc8489.html)
 - パケットキャプチャ
     ```console
     sudo tcpdump -U -i any -w - | /mnt/c/Program\ Files/Wireshark/Wireshark.exe -k -i -
