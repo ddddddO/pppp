@@ -115,6 +115,9 @@ Browser version: https://ddddddo.github.io/pppp/ppchat/
 
 The browser version lists active rooms and their availability (1/2 clients means available; 2/2 means full). The list is fetched when the page loads and can be refreshed with the Refresh button. Room names appear in the public list, so do not include confidential or personal information.
 
+[ppChat ネットワーク構成図 (PDF)](./assets/ppchat/network-configuration.pdf)  
+[電気通信事業の届出](./assets/ppchat/todokede.png)
+
 ### Installation
 ```console
 go install github.com/ddddddO/pppp/cmd/ppchat@latest

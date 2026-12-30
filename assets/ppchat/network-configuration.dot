@@ -1,0 +1,96 @@
+digraph ppchat_network {
+  graph [
+    rankdir=TB,
+    splines=line,
+    nodesep=1.1,
+    ranksep=1.0,
+    pad=0.35,
+    margin=0.15,
+    bgcolor="white",
+    fontname="IPAGothic",
+    fontsize=18,
+    labelloc="t",
+    label="ppChat ネットワーク構成図（現行実装に基づく概略）",
+    size="16.2,10.8!",
+    ratio=fill
+  ];
+
+  node [
+    shape=box,
+    style="rounded,filled",
+    fontname="IPAGothic",
+    fontsize=12,
+    color="#344054",
+    fillcolor="#F8FAFC",
+    penwidth=1.4,
+    margin="0.22,0.16"
+  ];
+
+  edge [
+    fontname="IPAGothic",
+    fontsize=11,
+    color="#475467",
+    penwidth=1.8,
+    arrowsize=0.85
+  ];
+
+  client_a [label="ppChat 利用端末 A\nWeb版（ブラウザー）または CLI\nHost / Guest のいずれか"];
+  client_b [label="ppChat 利用端末 B\nWeb版（ブラウザー）または CLI\nHost / Guest のいずれか"];
+  { rank=same; client_a; client_b; }
+
+  pages [label="① GitHub Pages\nppChat Web の静的配信\nHTML / WASM / JavaScript\nHTTPS :443", fillcolor="#EFF8FF", color="#1570EF"];
+  render [label="③ Render.com（海外サーバー）\nppChat シグナリングサーバー\nWebSocket中継・ルーム管理\n公開接続: WSS / HTTPS :443", fillcolor="#F4F3FF", color="#6941C6"];
+  stun [label="② Google STUN\nstun.l.google.com:19302 / UDP\n外部アドレス候補の取得", fillcolor="#FFFAEB", color="#DC6803"];
+  { rank=same; pages; render; stun; }
+  pages -> render -> stun [style=invis, weight=10];
+
+  client_a -> client_b [
+    dir=both,
+    color="#039855",
+    penwidth=2.4,
+    constraint=false,
+    label="⑤"
+  ];
+
+  client_a -> render [
+    dir=both,
+    color="#6941C6",
+    label="③ / ④"
+  ];
+  client_b -> render [
+    dir=both,
+    color="#6941C6",
+    label="③ / ④"
+  ];
+
+  client_a -> stun [
+    dir=both,
+    color="#DC6803",
+  ];
+  client_b -> stun [
+    dir=both,
+    color="#DC6803",
+  ];
+
+  pages -> client_a [
+    color="#1570EF",
+    style=dashed,
+    constraint=false,
+  ];
+  pages -> client_b [
+    color="#1570EF",
+    style=dashed,
+    constraint=false,
+  ];
+
+  room_api [
+    shape=note,
+    style=filled,
+    fillcolor="#F9FAFB",
+    color="#98A2B3",
+    fontsize=10,
+    label="通信の説明\n① Web版のみ、GitHub Pagesから静的ファイルをHTTPS :443で取得します（CLIは利用しません）。\n② 各端末はGoogle STUNとUDP :19302で通信し、STUN Binding応答からICE接続候補を取得します。\n③ Render上のサーバーとWSS :443 /ws_ppchatで通信します。room、hello、Offer/Answer、ICE Candidateを中継します。チャット本文は中継しません。\n④ Web版のルーム一覧表示と、CLIの -list-rooms 実行時に、RenderのHTTPS :443 API（GET /api/ppchat/rooms）から公開中ルーム一覧を取得します。\n⑤ ICEで選ばれた経路上のWebRTC DataChannelでチャット本文を端末間で直接送受信します（DTLS暗号化）。\n\n線の意味\n・青の破線: Web版の静的ファイル取得\n・紫線: Render.comとの通信（WSSシグナリング／HTTPSルーム一覧API）\n・橙線: STUN\n・緑線: 端末間P2P\n\n留意事項\n・TURNリレーは設定していません。直接接続できないネットワークでは接続に失敗する場合があります。\n・P2Pのポート／経路はICEの選択結果とネットワーク環境に依存します（固定ポートではありません）。"
+  ];
+  { rank=sink; room_api; }
+  stun -> room_api [style=invis];
+}
