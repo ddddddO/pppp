@@ -30,46 +30,47 @@ type roomInfo struct {
 }
 
 var (
-	document              js.Value
-	statusElement         js.Value
-	progressStatus        js.Value
-	progressSteps         []js.Value
-	roomListStatus        js.Value
-	roomList              js.Value
-	roomInput             js.Value
-	connectButton         js.Value
-	leaveButton           js.Value
-	messageInput          js.Value
-	sendButton            js.Value
-	refreshRoomsButton    js.Value
-	retryHealthButton     js.Value
-	messages              js.Value
-	webSocket             js.Value
-	peerConnection        js.Value
-	dataChannel           js.Value
-	helloInterval         js.Value
-	helloTimer            js.Func
-	myID                  string
-	roomID                string
-	role                  string
-	signalingRunID        int
-	peerRunID             int
-	remoteDescSet         bool
-	pendingICE            []js.Value
-	callbacks             []js.Func
-	roomSelectionDisabled bool
-	roomFetchPending      bool
-	roomRefreshQueued     bool
-	roomFetchResolved     js.Func
-	roomFetchRejected     js.Func
-	roomJSONResolved      js.Func
-	roomJSONRejected      js.Func
-	healthActive          bool
-	healthStartedAt       float64
-	healthAttempt         int
-	healthRunID           int
-	healthTargets         []js.Value
-	healthWaiters         []func()
+	document           js.Value
+	statusElement      js.Value
+	progressStatus     js.Value
+	progressSteps      []js.Value
+	roomListStatus     js.Value
+	roomList           js.Value
+	roomInput          js.Value
+	connectButton      js.Value
+	leaveButton        js.Value
+	messageInput       js.Value
+	sendButton         js.Value
+	refreshRoomsButton js.Value
+	retryHealthButton  js.Value
+	messages           js.Value
+	webSocket          js.Value
+	peerConnection     js.Value
+	dataChannel        js.Value
+	helloInterval      js.Value
+	helloTimer         js.Func
+	myID               string
+	roomID             string
+	role               string
+	signalingRunID     int
+	peerRunID          int
+	remoteDescSet      bool
+	pendingICE         []js.Value
+	callbacks          []js.Func
+	roomSwitching      bool
+	roomSwitchRunID    int
+	roomFetchPending   bool
+	roomRefreshQueued  bool
+	roomFetchResolved  js.Func
+	roomFetchRejected  js.Func
+	roomJSONResolved   js.Func
+	roomJSONRejected   js.Func
+	healthActive       bool
+	healthStartedAt    float64
+	healthAttempt      int
+	healthRunID        int
+	healthTargets      []js.Value
+	healthWaiters      []func()
 )
 
 func main() {
@@ -133,7 +134,7 @@ func main() {
 	})))
 	roomList.Set("onclick", keep(js.FuncOf(func(this js.Value, args []js.Value) any {
 		target := args[0].Get("target").Call("closest", "button[data-room]")
-		if target.IsNull() || target.IsUndefined() || target.Get("disabled").Bool() || connectButton.Get("disabled").Bool() {
+		if target.IsNull() || target.IsUndefined() || target.Get("disabled").Bool() || healthActive || roomSwitching {
 			return nil
 		}
 		roomInput.Set("value", target.Call("getAttribute", "data-room").String())
@@ -182,16 +183,19 @@ func setProgressStep(current int) {
 }
 
 func setRoomSelectionDisabled(disabled bool) {
-	roomSelectionDisabled = disabled
-	roomInput.Set("disabled", disabled)
-	connectButton.Set("disabled", disabled)
+	roomInput.Set("disabled", disabled || roomSwitching)
+	connectButton.Set("disabled", disabled || roomSwitching)
 	refreshRoomsButton.Set("disabled", disabled && healthActive)
+	updateRoomConnectButtons()
+}
+
+func updateRoomConnectButtons() {
 	buttons := roomList.Call("querySelectorAll", "button[data-room]")
 	for index := 0; index < buttons.Get("length").Int(); index++ {
 		button := buttons.Index(index)
 		available := button.Call("getAttribute", "data-available").String() == "true"
 		room := button.Call("getAttribute", "data-room").String()
-		button.Set("disabled", !available || disabled || room == roomID)
+		button.Set("disabled", !available || healthActive || roomSwitching || room == roomID)
 	}
 }
 
@@ -400,7 +404,7 @@ func renderRooms(rooms []roomInfo) {
 		selectButton.Set("textContent", "Connect")
 		selectButton.Call("setAttribute", "data-room", room.Room)
 		selectButton.Call("setAttribute", "data-available", fmt.Sprintf("%t", room.Available))
-		selectButton.Set("disabled", !room.Available || healthActive || roomSelectionDisabled || room.Room == roomID)
+		selectButton.Set("disabled", !room.Available || healthActive || roomSwitching || room.Room == roomID)
 
 		item.Call("appendChild", name)
 		item.Call("appendChild", status)
@@ -411,11 +415,29 @@ func renderRooms(rooms []roomInfo) {
 }
 
 func connect() {
-	roomID = strings.TrimSpace(roomInput.Get("value").String())
-	if roomID == "" {
+	if roomSwitching {
+		return
+	}
+	targetRoom := strings.TrimSpace(roomInput.Get("value").String())
+	if targetRoom == "" {
 		setStatus("Enter a room name.")
 		return
 	}
+	if targetRoom == roomID && !webSocket.IsUndefined() && !webSocket.IsNull() && webSocket.Get("readyState").Int() < 2 {
+		return
+	}
+	if !webSocket.IsUndefined() && !webSocket.IsNull() && webSocket.Get("readyState").Int() < 2 {
+		switchRoom(targetRoom)
+		return
+	}
+	startConnection(targetRoom)
+}
+
+func startConnection(targetRoom string) {
+	roomSwitchRunID++
+	roomSwitching = true
+	roomID = targetRoom
+	roomInput.Set("value", roomID)
 	closePeerConnection()
 	setRoomSelectionDisabled(true)
 	setProgressStep(2)
@@ -423,11 +445,52 @@ func connect() {
 	messageInput.Set("disabled", true)
 	sendButton.Set("disabled", true)
 	leaveButton.Set("hidden", true)
+	messages.Set("textContent", "")
 	myID = fmt.Sprintf("web-%d", time.Now().UnixNano())
 	role = ""
 	remoteDescSet = false
 	pendingICE = nil
 	ensureServerReady(statusElement, connectToSignaling)
+}
+
+func switchRoom(targetRoom string) {
+	if targetRoom == roomID {
+		return
+	}
+	roomSwitchRunID++
+	runID := roomSwitchRunID
+	roomSwitching = true
+	setRoomSelectionDisabled(true)
+	setStatus("Leaving the current room...")
+	setProgressStatus(fmt.Sprintf("Leaving the current room and joining %q...", targetRoom))
+	messageInput.Set("disabled", true)
+	sendButton.Set("disabled", true)
+	leaveButton.Set("hidden", true)
+	stopHello()
+
+	socket := webSocket
+	sendSignal("leave", "", js.Undefined())
+	signalingRunID++
+	webSocket = js.Undefined()
+	closePeerConnection()
+	role = ""
+	remoteDescSet = false
+	pendingICE = nil
+
+	finished := false
+	finish := keep(js.FuncOf(func(this js.Value, args []js.Value) any {
+		if finished || runID != roomSwitchRunID {
+			return nil
+		}
+		finished = true
+		roomID = ""
+		refreshRoomListAfterConnection()
+		startConnection(targetRoom)
+		return nil
+	}))
+	socket.Set("onclose", finish)
+	socket.Call("close", 1000, "switching rooms")
+	js.Global().Call("setTimeout", finish, 500)
 }
 
 func connectToSignaling() {
@@ -443,6 +506,8 @@ func connectToSignaling() {
 		if runID != signalingRunID {
 			return nil
 		}
+		roomSwitching = false
+		updateRoomConnectButtons()
 		refreshRoomListAfterConnection()
 		setStatus("Waiting for a peer...")
 		setProgressStatus("Room selected. Waiting for a peer to join...")
@@ -478,6 +543,7 @@ func connectToSignaling() {
 
 func enableReconnect() {
 	closeCurrentConnections()
+	roomSwitching = false
 	roomID = ""
 	role = ""
 	remoteDescSet = false
@@ -759,6 +825,7 @@ func sendChat() {
 
 func appendMessage(sender, text string) {
 	item := document.Call("createElement", "li")
+	item.Get("classList").Call("add", strings.ToLower(sender))
 	item.Set("textContent", sender+": "+text)
 	messages.Call("appendChild", item)
 	messages.Set("scrollTop", messages.Get("scrollHeight"))
@@ -818,6 +885,8 @@ func closeCurrentConnections() {
 }
 
 func leaveRoom() {
+	roomSwitchRunID++
+	roomSwitching = false
 	stopHello()
 	socket := webSocket
 	waitForClose := !socket.IsUndefined() && !socket.IsNull() && socket.Get("readyState").Int() < 2
