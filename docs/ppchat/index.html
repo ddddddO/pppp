@@ -28,6 +28,69 @@
             border-radius: 12px;
             background: #1f2937;
         }
+        #progress-steps {
+            display: grid;
+            grid-template-columns: repeat(3, minmax(0, 1fr));
+            gap: 12px;
+            padding: 0;
+            margin: 0 0 8px;
+            list-style: none;
+        }
+        #progress-steps li {
+            position: relative;
+            display: grid;
+            grid-template-columns: 28px minmax(0, 1fr);
+            grid-template-rows: 28px auto;
+            gap: 4px;
+            min-width: 0;
+            color: #9ca3af;
+            font-size: .9rem;
+        }
+        #progress-steps li > span:last-child {
+            grid-row: 2;
+            grid-column: 1 / span 2;
+        }
+        #progress-steps li:not(:last-child)::after {
+            position: absolute;
+            top: 14px;
+            right: -12px;
+            left: 32px;
+            border-top: 2px solid #6b7280;
+            content: "";
+        }
+        .step-indicator {
+            display: grid;
+            flex: none;
+            position: relative;
+            z-index: 1;
+            place-items: center;
+            width: 28px;
+            height: 28px;
+            border: 2px solid #6b7280;
+            border-radius: 50%;
+            font-size: .8rem;
+            font-weight: 700;
+        }
+        #progress-steps li[data-state="current"] { color: #bfdbfe; }
+        #progress-steps li[data-state="current"] .step-indicator {
+            border-color: #60a5fa;
+            background: #1d4ed8;
+            color: white;
+        }
+        #progress-steps li[data-state="complete"] { color: #86efac; }
+        #progress-steps li[data-state="complete"] .step-indicator {
+            border-color: #4ade80;
+            color: #4ade80;
+            font-size: 0;
+        }
+        #progress-steps li[data-state="complete"] .step-indicator::before {
+            content: "✓";
+            font-size: .8rem;
+        }
+        #progress-steps li[data-state="complete"]::after {
+            border-color: #4ade80;
+        }
+        #progress-status { min-height: 1.5em; margin: 8px 0 12px; }
         label { display: block; margin-bottom: 8px; }
         .row { display: flex; gap: 10px; }
         input, button {
@@ -114,6 +177,29 @@
             body { padding: 20px 14px; }
             .row { flex-direction: column; }
             .row button { width: 100%; }
+            #progress-steps { grid-template-columns: 1fr; gap: 4px; }
+            #progress-steps li {
+                grid-template-rows: 32px;
+                grid-template-columns: 28px 1fr;
+                align-items: center;
+                min-height: 32px;
+            }
+            #progress-steps li > span:last-child {
+                grid-row: 1;
+                grid-column: 2;
+            }
+            #progress-steps li:not(:last-child)::after {
+                top: 28px;
+                right: auto;
+                bottom: -4px;
+                left: 13px;
+                height: auto;
+                border-top: 0;
+                border-left: 2px solid #6b7280;
+            }
+            #progress-steps li[data-state="complete"]::after {
+                border-left-color: #4ade80;
+            }
             #rooms li { grid-template-columns: minmax(0, 1fr) auto; gap: 8px; }
             #rooms .room-status { grid-column: 1; grid-row: 2; white-space: normal; }
             #rooms button { grid-column: 2; grid-row: 1 / span 2; }
@@ -126,10 +212,26 @@
         <p>A peer-to-peer chat using WebRTC DataChannels. You can connect to the same room as the ppchat CLI.</p>
 
         <section class="connection" aria-label="Connection settings">
+            <ol id="progress-steps" aria-label="Connection progress">
+                <li id="step-server" data-state="current" aria-current="step">
+                    <span class="step-indicator" aria-hidden="true">1</span>
+                    <span>Check server</span>
+                </li>
+                <li id="step-room" data-state="pending">
+                    <span class="step-indicator" aria-hidden="true">2</span>
+                    <span>Choose room</span>
+                </li>
+                <li id="step-chat" data-state="pending">
+                    <span class="step-indicator" aria-hidden="true">3</span>
+                    <span>Chat</span>
+                </li>
+            </ol>
+            <p id="progress-status" role="status" aria-live="polite">Checking that the signaling server is available...</p>
             <label for="room">Room name</label>
             <div class="row">
-                <input id="room" type="text" autocomplete="off" maxlength="128" placeholder="room1">
-                <button id="connect" type="button">Connect</button>
+                <input id="room" type="text" autocomplete="off" maxlength="128" placeholder="room1" disabled>
+                <button id="connect" type="button" disabled>Connect</button>
+                <button id="leave" type="button" hidden>Leave room</button>
             </div>
             <p id="status" role="status" aria-live="polite"></p>
             <button id="retry-health" type="button" hidden>Retry server check</button>
@@ -138,7 +240,7 @@
         <section class="connection" aria-label="Active rooms">
             <div class="row">
                 <h2>Active Rooms</h2>
-                <button id="refresh-rooms" type="button">Refresh</button>
+                <button id="refresh-rooms" type="button" disabled>Refresh</button>
             </div>
             <p id="room-list-status" role="status" aria-live="polite">Loading room list...</p>
             <ul id="rooms"></ul>
