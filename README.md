@@ -117,7 +117,7 @@ Browser version: https://ddddddo.github.io/pppp/ppchat/
 
 The browser version lists active rooms and their availability (1/2 clients means available; 2/2 means full). The list is fetched when the page loads and can be refreshed with the Refresh button. Room names appear in the public list, so do not include confidential or personal information.
 
-The web client shows progress through signaling-server availability, room selection, and chat. Use **Leave room** or reload the page to leave; the other participant will remain in the room and can be joined by someone else. The room list refreshes after chat connects. The CLI leaves its room when it exits, including with Ctrl+C, and waits in the room for a replacement peer if the other participant leaves.
+The web client shows progress through signaling-server availability, room selection, and chat. Use **Leave** or reload the page to leave; the other participant will remain in the room and can be joined by someone else. The room list refreshes after joining a room and again after chat connects. The CLI leaves its room when it exits, including with Ctrl+C, and waits in the room for a replacement peer if the other participant leaves.
 
 [ppChat ネットワーク構成図 (PDF)](./assets/ppchat/network-configuration.pdf)  
 [電気通信事業の届出](./assets/ppchat/todokede.png)
