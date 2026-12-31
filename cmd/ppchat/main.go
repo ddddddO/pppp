@@ -69,276 +69,322 @@ func main() {
 	if err != nil {
 		log.Fatalf("[Signaling] Connection failed: %v", err)
 	}
-	defer wsConn.Close()
 	log.Printf("[Signaling] Connected to server (my ID: %s)", myID)
 
-	// 3. WebRTC Configuration の構築 (STUN の有無を制御)
-	var iceServers []webrtc.ICEServer
+	// 3. WebRTC Configuration の構築
 	if *debug {
 		log.Println("[WebRTC] Using STUN server")
 	}
-	iceServers = append(iceServers, webrtc.ICEServer{
-		URLs: []string{"stun:stun.l.google.com:19302"},
-	})
 	config := webrtc.Configuration{
-		ICEServers: iceServers,
+		ICEServers: []webrtc.ICEServer{{URLs: []string{"stun:stun.l.google.com:19302"}}},
 	}
+	var writeMu sync.Mutex
+	defer func() {
+		_ = wsConn.WriteControl(
+			websocket.CloseMessage,
+			websocket.FormatCloseMessage(websocket.CloseNormalClosure, "client exiting"),
+			time.Now().Add(time.Second),
+		)
+		_ = wsConn.Close()
+	}()
 	peerConnection, err := webrtc.NewPeerConnection(config)
 	if err != nil {
 		log.Fatalf("Failed to create PeerConnection: %v", err)
 	}
-	defer peerConnection.Close()
-
-	// ICE Candidate がローカルで発見されたらシグナリングサーバー経由で送信
-	var writeMu sync.Mutex
-	peerConnection.OnICECandidate(func(c *webrtc.ICECandidate) {
-		if c == nil {
-			if *debug {
-				log.Println("[ICE] Candidate gathering complete")
-			}
-			return
+	defer func() {
+		if peerConnection != nil {
+			peerConnection.Close()
 		}
-		if *debug {
-			log.Printf("[ICE] Candidate gathered: %s", c.ToJSON().Candidate)
+	}()
 
-			if cc, err := c.ToICE(); err == nil {
-				log.Printf("[debug:ICE candidate] Typ: %6s, Addr: %s:%d\n", cc.Type().String(), cc.Address(), cc.Port())
+	ctx, stopSignals := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stopSignals()
+
+	type candidateEvent struct {
+		peer      *webrtc.PeerConnection
+		candidate webrtc.ICECandidateInit
+	}
+	type dataChannelEvent struct {
+		peer    *webrtc.PeerConnection
+		channel *webrtc.DataChannel
+	}
+	type inputEvent struct {
+		text string
+		err  error
+		done bool
+	}
+
+	candidates := make(chan candidateEvent, 64)
+	openedChannels := make(chan dataChannelEvent, 4)
+	incomingSignals := make(chan SignalMessage)
+	signalingErrors := make(chan error, 1)
+	var activeDataChannel *webrtc.DataChannel
+	var pendingCandidates []webrtc.ICECandidateInit
+	role := ""
+
+	setupDataChannel := func(pc *webrtc.PeerConnection, channel *webrtc.DataChannel) {
+		channel.OnOpen(func() {
+			select {
+			case openedChannels <- dataChannelEvent{peer: pc, channel: channel}:
+			default:
 			}
-		}
-
-		candidate := c.ToJSON()
-		sendSignal(wsConn, &writeMu, SignalMessage{
-			Type:      "candidate",
-			Room:      *roomID,
-			SenderID:  myID,
-			Candidate: &candidate,
 		})
-	})
-
-	peerConnection.OnICEConnectionStateChange(func(state webrtc.ICEConnectionState) {
-		if *debug {
-			log.Printf("[ICE State] %s", state.String())
-		}
-
-		if state == webrtc.ICEConnectionStateConnected {
-			pair, err := peerConnection.SCTP().Transport().ICETransport().GetSelectedCandidatePair()
-			if err == nil && pair != nil && *debug {
-				log.Printf("[debug:ICE established] Local: %s:%d (%s) <==> Remote: %s:%d (%s)",
-					pair.Local.Address, pair.Local.Port, pair.Local.Typ,
-					pair.Remote.Address, pair.Remote.Port, pair.Remote.Typ,
-				)
-			}
-		}
-	})
-
-	peerConnection.OnConnectionStateChange(func(state webrtc.PeerConnectionState) {
-		if *debug {
-			log.Printf("[PeerState] %s", state.String())
-		}
-	})
-
-	// 4. DataChannel の準備
-	// メインスレッドに DataChannel を渡すためのチャネル
-	dcReady := make(chan *webrtc.DataChannel, 1)
-
-	setupDataChannel := func(d *webrtc.DataChannel) {
-		d.OnOpen(func() {
-			fmt.Printf("\n==================================================\n")
-			fmt.Printf("[P2P connected] Data channel '%s' is open.\n", d.Label())
-			fmt.Printf("Type a message and press Enter to send it directly over P2P.\n")
-			fmt.Printf("==================================================\n> ")
-			// メインスレッドに通知
-			dcReady <- d
-		})
-
-		d.OnMessage(func(msg webrtc.DataChannelMessage) {
+		channel.OnMessage(func(msg webrtc.DataChannelMessage) {
 			fmt.Printf("\r\033[K[Peer]: %s\n> ", string(msg.Data))
 		})
 	}
 
-	// Guest 側: Host から DataChannel が届いた時のハンドラ
-	peerConnection.OnDataChannel(func(d *webrtc.DataChannel) {
-		setupDataChannel(d)
-	})
+	newPeerConnection := func() (*webrtc.PeerConnection, error) {
+		pc, err := webrtc.NewPeerConnection(config)
+		if err != nil {
+			return nil, err
+		}
+		pc.OnICECandidate(func(candidate *webrtc.ICECandidate) {
+			if candidate == nil {
+				if *debug {
+					log.Println("[ICE] Candidate gathering complete")
+				}
+				return
+			}
+			if *debug {
+				log.Printf("[ICE] Candidate gathered: %s", candidate.ToJSON().Candidate)
+			}
+			select {
+			case candidates <- candidateEvent{peer: pc, candidate: candidate.ToJSON()}:
+			default:
+				log.Printf("[ICE] Dropped candidate because the signaling queue is full")
+			}
+		})
+		pc.OnICEConnectionStateChange(func(state webrtc.ICEConnectionState) {
+			if *debug {
+				log.Printf("[ICE State] %s", state.String())
+			}
+		})
+		pc.OnConnectionStateChange(func(state webrtc.PeerConnectionState) {
+			if *debug {
+				log.Printf("[PeerState] %s", state.String())
+			}
+		})
+		pc.OnDataChannel(func(channel *webrtc.DataChannel) {
+			setupDataChannel(pc, channel)
+		})
+		return pc, nil
+	}
 
-	// 5. ロール自動決定とシグナリング処理
-	var roleOnce sync.Once
-	var role string
-
-	helloTicker := time.NewTicker(2 * time.Second)
-
-	// Tickerは最初の実行まで2秒待機してしまうため、ループに入る前に即座に1回送信する
-	sendSignal(wsConn, &writeMu, SignalMessage{Type: "hello", Room: *roomID, SenderID: myID})
+	peerConnection, err = newPeerConnection()
+	if err != nil {
+		log.Fatalf("Failed to create PeerConnection: %v", err)
+	}
 
 	go func() {
-		for range helloTicker.C {
-			sendSignal(wsConn, &writeMu, SignalMessage{Type: "hello", Room: *roomID, SenderID: myID})
+		for {
+			var message SignalMessage
+			if err := wsConn.ReadJSON(&message); err != nil {
+				select {
+				case signalingErrors <- err:
+				default:
+				}
+				return
+			}
+			select {
+			case incomingSignals <- message:
+			case <-ctx.Done():
+				return
+			}
 		}
 	}()
 
-	// 受信ループ
-	go func() {
-		// RemoteDescription がセットされる前に届いた Candidate を保留するバッファ
-		var pendingCandidates []webrtc.ICECandidateInit
+	helloTicker := time.NewTicker(2 * time.Second)
+	defer helloTicker.Stop()
+	sendHello := func() {
+		sendSignal(wsConn, &writeMu, SignalMessage{Type: "hello", Room: *roomID, SenderID: myID})
+	}
+	sendHello()
+	log.Printf("[Waiting] Waiting for a peer in room '%s'...", *roomID)
 
-		for {
-			var msg SignalMessage
-			err := wsConn.ReadJSON(&msg)
-			if err != nil {
-				log.Printf("[Signaling] Disconnected: %v", err)
-				return
+	var input <-chan inputEvent
+	startInput := func() {
+		if input != nil {
+			return
+		}
+		lines := make(chan inputEvent)
+		input = lines
+		go func() {
+			scanner := bufio.NewScanner(os.Stdin)
+			for scanner.Scan() {
+				select {
+				case lines <- inputEvent{text: strings.TrimSpace(scanner.Text())}:
+				case <-ctx.Done():
+					return
+				}
 			}
+			select {
+			case lines <- inputEvent{err: scanner.Err(), done: true}:
+			case <-ctx.Done():
+			}
+		}()
+	}
 
-			// 自分自身のメッセージや、別ルームのメッセージは無視
-			if msg.SenderID == myID || msg.Room != *roomID {
+	for {
+		select {
+		case <-ctx.Done():
+			fmt.Println("\nExiting.")
+			return
+		case err := <-signalingErrors:
+			log.Printf("[Signaling] Disconnected: %v", err)
+			return
+		case <-helloTicker.C:
+			if role == "" {
+				sendHello()
+			}
+		case event := <-candidates:
+			if event.peer == peerConnection {
+				candidate := event.candidate
+				sendSignal(wsConn, &writeMu, SignalMessage{
+					Type:      "candidate",
+					Room:      *roomID,
+					SenderID:  myID,
+					Candidate: &candidate,
+				})
+			}
+		case event := <-openedChannels:
+			if event.peer != peerConnection {
 				continue
 			}
-
-			switch msg.Type {
+			activeDataChannel = event.channel
+			fmt.Printf("\n==================================================\n")
+			fmt.Printf("[P2P connected] Data channel '%s' is open.\n", event.channel.Label())
+			fmt.Printf("Type a message and press Enter to send it directly over P2P.\n")
+			fmt.Printf("==================================================\n> ")
+			startInput()
+		case event := <-input:
+			if event.done {
+				if event.err != nil {
+					log.Printf("Failed to read from standard input: %v", event.err)
+				}
+				return
+			}
+			if event.text != "" {
+				if activeDataChannel == nil || activeDataChannel.ReadyState() != webrtc.DataChannelStateOpen {
+					fmt.Print("\n[Chat] No peer is connected; message not sent.\n> ")
+					continue
+				}
+				if err := activeDataChannel.SendText(event.text); err != nil {
+					log.Printf("P2P send error: %v", err)
+				}
+			}
+			fmt.Print("> ")
+		case message := <-incomingSignals:
+			if message.SenderID == myID || message.Room != *roomID {
+				continue
+			}
+			switch message.Type {
+			case "peer_left":
+				log.Println("[Room] Peer left. Waiting for another peer...")
+				activeDataChannel = nil
+				peerConnection.Close()
+				peerConnection, err = newPeerConnection()
+				if err != nil {
+					log.Printf("Failed to recreate PeerConnection: %v", err)
+					return
+				}
+				role = ""
+				pendingCandidates = nil
+				sendHello()
 			case "hello":
-				roleOnce.Do(func() {
-					helloTicker.Stop() // 相手が見つかったので hello の定期送信を止める
-
-					// ID の大小でロールを決定（タイブレーク）
-					if myID < msg.SenderID {
-						role = "host"
-						log.Printf("[Role] Acting as Host (offerer; peer: %s)", msg.SenderID)
-
-						// Hostになった時も、すれ違い防止のために相手へ hello を1回だけ返す
-						sendSignal(wsConn, &writeMu, SignalMessage{Type: "hello", Room: *roomID, SenderID: myID})
-
-						// Host は DataChannel を作成して Offer を送る
-						dataChannel, err := peerConnection.CreateDataChannel("ppchat", nil)
-						if err != nil {
-							log.Printf("Failed to create DataChannel: %v", err)
-							return
-						}
-						setupDataChannel(dataChannel)
-
-						offer, err := peerConnection.CreateOffer(nil)
-						if err != nil {
-							log.Printf("Failed to create offer: %v", err)
-							return
-						}
-						if err := peerConnection.SetLocalDescription(offer); err != nil {
-							log.Printf("SetLocalDescription failed: %v", err)
-							return
-						}
-
-						sendSignal(wsConn, &writeMu, SignalMessage{
-							Type:     "offer",
-							Room:     *roomID,
-							SenderID: myID,
-							SDP:      &offer,
-						})
-
-					} else {
-						role = "guest"
-						log.Printf("[Role] Acting as Guest (answerer; peer: %s)", msg.SenderID)
-
-						// Host側に自分の存在を認識させるため、Guestになったら即座にhelloを打ち返す
-						sendSignal(wsConn, &writeMu, SignalMessage{Type: "hello", Room: *roomID, SenderID: myID})
-					}
-				})
-
-			case "offer":
-				// hello を聞き逃して Offer が先に来てしまった場合の救済措置
-				// Offer が来たということは、自分は確実に Guest なのでロールを確定させる
-				roleOnce.Do(func() {
-					helloTicker.Stop()
-					role = "guest"
-					log.Printf("[Role] Received an offer; acting as Guest (answerer; peer: %s)", msg.SenderID)
-				})
-
-				if role == "guest" && msg.SDP != nil {
-					log.Println("[Guest] Offer received. Creating an answer...")
-					if err := peerConnection.SetRemoteDescription(*msg.SDP); err != nil {
-						log.Printf("SetRemoteDescription failed: %v", err)
-						continue
-					}
-
-					// Offer (RemoteDescription) の設定が終わったので、保留していた Candidate をまとめて追加
-					for _, c := range pendingCandidates {
-						peerConnection.AddICECandidate(c)
-					}
-					pendingCandidates = nil // バッファをクリア
-
-					answer, err := peerConnection.CreateAnswer(nil)
+				if role != "" {
+					continue
+				}
+				if myID < message.SenderID {
+					role = "host"
+					log.Printf("[Role] Acting as Host (offerer; peer: %s)", message.SenderID)
+					sendHello()
+					channel, err := peerConnection.CreateDataChannel("ppchat", nil)
 					if err != nil {
-						log.Printf("CreateAnswer failed: %v", err)
+						log.Printf("Failed to create DataChannel: %v", err)
 						continue
 					}
-					if err := peerConnection.SetLocalDescription(answer); err != nil {
+					setupDataChannel(peerConnection, channel)
+					offer, err := peerConnection.CreateOffer(nil)
+					if err != nil {
+						log.Printf("Failed to create offer: %v", err)
+						continue
+					}
+					if err := peerConnection.SetLocalDescription(offer); err != nil {
 						log.Printf("SetLocalDescription failed: %v", err)
 						continue
 					}
-
 					sendSignal(wsConn, &writeMu, SignalMessage{
-						Type:     "answer",
+						Type:     "offer",
 						Room:     *roomID,
 						SenderID: myID,
-						SDP:      &answer,
+						SDP:      &offer,
 					})
+				} else {
+					role = "guest"
+					log.Printf("[Role] Acting as Guest (answerer; peer: %s)", message.SenderID)
+					sendHello()
 				}
-
+			case "offer":
+				if role == "" {
+					role = "guest"
+					log.Printf("[Role] Received an offer; acting as Guest (answerer; peer: %s)", message.SenderID)
+				}
+				if role != "guest" || message.SDP == nil {
+					continue
+				}
+				log.Println("[Guest] Offer received. Creating an answer...")
+				if err := peerConnection.SetRemoteDescription(*message.SDP); err != nil {
+					log.Printf("SetRemoteDescription failed: %v", err)
+					continue
+				}
+				for _, candidate := range pendingCandidates {
+					if err := peerConnection.AddICECandidate(candidate); err != nil {
+						log.Printf("AddICECandidate failed: %v", err)
+					}
+				}
+				pendingCandidates = nil
+				answer, err := peerConnection.CreateAnswer(nil)
+				if err != nil {
+					log.Printf("CreateAnswer failed: %v", err)
+					continue
+				}
+				if err := peerConnection.SetLocalDescription(answer); err != nil {
+					log.Printf("SetLocalDescription failed: %v", err)
+					continue
+				}
+				sendSignal(wsConn, &writeMu, SignalMessage{
+					Type:     "answer",
+					Room:     *roomID,
+					SenderID: myID,
+					SDP:      &answer,
+				})
 			case "answer":
-				if role == "host" && msg.SDP != nil {
-					log.Println("[Host] Answer received. Establishing connection...")
-					if err := peerConnection.SetRemoteDescription(*msg.SDP); err != nil {
-						log.Printf("SetRemoteDescription failed: %v", err)
-					}
-
-					// Answer (RemoteDescription) の設定が終わったので、保留していた Candidate をまとめて追加
-					for _, c := range pendingCandidates {
-						peerConnection.AddICECandidate(c)
-					}
-					pendingCandidates = nil // バッファをクリア
+				if role != "host" || message.SDP == nil {
+					continue
 				}
-
+				log.Println("[Host] Answer received. Establishing connection...")
+				if err := peerConnection.SetRemoteDescription(*message.SDP); err != nil {
+					log.Printf("SetRemoteDescription failed: %v", err)
+					continue
+				}
+				for _, candidate := range pendingCandidates {
+					if err := peerConnection.AddICECandidate(candidate); err != nil {
+						log.Printf("AddICECandidate failed: %v", err)
+					}
+				}
+				pendingCandidates = nil
 			case "candidate":
-				if msg.Candidate != nil {
-					// RemoteDescription がまだ無い場合はバッファに保留する
-					if peerConnection.RemoteDescription() == nil {
-						// log.Println("[ICE] SDP 未設定のため Candidate を保留します")
-						pendingCandidates = append(pendingCandidates, *msg.Candidate)
-					} else {
-						if err := peerConnection.AddICECandidate(*msg.Candidate); err != nil {
-							log.Printf("AddICECandidate failed: %v", err)
-						}
-					}
+				if message.Candidate == nil {
+					continue
+				}
+				if peerConnection.RemoteDescription() == nil {
+					pendingCandidates = append(pendingCandidates, *message.Candidate)
+				} else if err := peerConnection.AddICECandidate(*message.Candidate); err != nil {
+					log.Printf("AddICECandidate failed: %v", err)
 				}
 			}
 		}
-	}()
-
-	// 6. メインスレッドの制御
-	log.Printf("[Waiting] Waiting for a peer in room '%s'...", *roomID)
-
-	// Ctrl+C ハンドリングをバックグラウンド化
-	go func() {
-		sigChan := make(chan os.Signal, 1)
-		signal.Notify(sigChan, syscall.SIGINT, syscall.SIGTERM)
-		<-sigChan
-		fmt.Println("\nExiting.")
-		os.Exit(0)
-	}()
-
-	// DataChannel が開通するまでここで待機
-	dc := <-dcReady
-
-	// 開通後はメインスレッドで標準入力を監視（Pion のイベントループをブロックしないため）
-	scanner := bufio.NewScanner(os.Stdin)
-	for scanner.Scan() {
-		text := strings.TrimSpace(scanner.Text())
-		if text != "" {
-			if err := dc.SendText(text); err != nil {
-				log.Printf("P2P send error: %v", err)
-			}
-		}
-		fmt.Print("> ")
-	}
-	if err := scanner.Err(); err != nil {
-		log.Printf("Failed to read from standard input: %v", err)
 	}
 }
 
@@ -449,6 +495,9 @@ func waitForSignalingServer(ctx context.Context, signalingURL string, out io.Wri
 		return err
 	}
 	client := &http.Client{Timeout: 10 * time.Second}
+	if _, err := fmt.Fprintf(out, "[Health] Checking signaling server at %s...\n", endpoint); err != nil {
+		return fmt.Errorf("write initial health check status: %w", err)
+	}
 	attempt := 0
 	for {
 		request, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)

@@ -113,6 +113,26 @@ func (s *ppchatSignalingServer) removeClient(roomID string, client *ppchatClient
 	client.closeOnce.Do(func() {
 		close(client.send)
 	})
+	if len(room.clients) > 0 {
+		message, err := json.Marshal(map[string]string{
+			"type": "peer_left",
+			"room": roomID,
+		})
+		if err != nil {
+			log.Printf("Failed to encode peer-left message for room %s: %v", roomID, err)
+		} else {
+			for peer := range room.clients {
+				select {
+				case peer.send <- message:
+				default:
+					peer.closeOnce.Do(func() {
+						close(peer.send)
+					})
+					delete(room.clients, peer)
+				}
+			}
+		}
+	}
 	isEmpty := len(room.clients) == 0
 	room.mu.Unlock()
 
@@ -220,6 +240,13 @@ func (s *ppchatSignalingServer) handleWSPPChat(w http.ResponseWriter, r *http.Re
 	for {
 		_, msg, err := conn.ReadMessage()
 		if err != nil {
+			break
+		}
+		var control struct {
+			Type string `json:"type"`
+			Room string `json:"room"`
+		}
+		if json.Unmarshal(msg, &control) == nil && control.Type == "leave" && control.Room == roomID {
 			break
 		}
 

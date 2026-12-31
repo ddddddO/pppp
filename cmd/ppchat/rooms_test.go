@@ -95,7 +95,9 @@ func TestWaitForSignalingServerRetriesUntilReady(t *testing.T) {
 	if requests != 2 {
 		t.Fatalf("health check requests = %d, want 2", requests)
 	}
-	if !strings.Contains(output.String(), "retrying") || !strings.Contains(output.String(), "is ready") {
+	if !strings.Contains(output.String(), "Checking signaling server") ||
+		!strings.Contains(output.String(), "retrying") ||
+		!strings.Contains(output.String(), "is ready") {
 		t.Fatalf("unexpected health check output: %q", output.String())
 	}
 }

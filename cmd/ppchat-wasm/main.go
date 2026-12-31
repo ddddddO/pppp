@@ -32,10 +32,13 @@ type roomInfo struct {
 var (
 	document           js.Value
 	statusElement      js.Value
+	progressStatus     js.Value
+	progressSteps      []js.Value
 	roomListStatus     js.Value
 	roomList           js.Value
 	roomInput          js.Value
 	connectButton      js.Value
+	leaveButton        js.Value
 	messageInput       js.Value
 	sendButton         js.Value
 	refreshRoomsButton js.Value
@@ -49,10 +52,13 @@ var (
 	myID               string
 	roomID             string
 	role               string
+	signalingRunID     int
+	peerRunID          int
 	remoteDescSet      bool
 	pendingICE         []js.Value
 	callbacks          []js.Func
 	roomFetchPending   bool
+	roomRefreshQueued  bool
 	roomFetchResolved  js.Func
 	roomFetchRejected  js.Func
 	roomJSONResolved   js.Func
@@ -68,8 +74,15 @@ var (
 func main() {
 	document = js.Global().Get("document")
 	statusElement = document.Call("getElementById", "status")
+	progressStatus = document.Call("getElementById", "progress-status")
+	progressSteps = []js.Value{
+		document.Call("getElementById", "step-server"),
+		document.Call("getElementById", "step-room"),
+		document.Call("getElementById", "step-chat"),
+	}
 	roomInput = document.Call("getElementById", "room")
 	connectButton = document.Call("getElementById", "connect")
+	leaveButton = document.Call("getElementById", "leave")
 	messageInput = document.Call("getElementById", "message")
 	sendButton = document.Call("getElementById", "send")
 	messages = document.Call("getElementById", "messages")
@@ -87,6 +100,10 @@ func main() {
 
 	connectButton.Set("onclick", keep(js.FuncOf(func(this js.Value, args []js.Value) any {
 		connect()
+		return nil
+	})))
+	leaveButton.Set("onclick", keep(js.FuncOf(func(this js.Value, args []js.Value) any {
+		leaveRoom()
 		return nil
 	})))
 	sendButton.Set("onclick", keep(js.FuncOf(func(this js.Value, args []js.Value) any {
@@ -109,6 +126,10 @@ func main() {
 		startHealthCheck()
 		return nil
 	})))
+	js.Global().Call("addEventListener", "pagehide", keep(js.FuncOf(func(this js.Value, args []js.Value) any {
+		closeCurrentConnections()
+		return nil
+	})))
 	roomList.Set("onclick", keep(js.FuncOf(func(this js.Value, args []js.Value) any {
 		target := args[0].Get("target").Call("closest", "button[data-room]")
 		if target.IsNull() || target.IsUndefined() || target.Get("disabled").Bool() || connectButton.Get("disabled").Bool() {
@@ -119,7 +140,9 @@ func main() {
 		return nil
 	})))
 
-	setStatus("Choose a room and connect.")
+	setProgressStep(0)
+	setProgressStatus("Checking that the signaling server is available...")
+	setStatus("Checking the signaling server...")
 	messageInput.Set("disabled", true)
 	sendButton.Set("disabled", true)
 	setupRoomListCallbacks()
@@ -134,6 +157,33 @@ func keep(callback js.Func) js.Func {
 
 func setStatus(status string) {
 	statusElement.Set("textContent", status)
+}
+
+func setProgressStatus(status string) {
+	progressStatus.Set("textContent", status)
+}
+
+func setProgressStep(current int) {
+	for index, step := range progressSteps {
+		state := "pending"
+		if index < current {
+			state = "complete"
+		} else if index == current {
+			state = "current"
+		}
+		step.Call("setAttribute", "data-state", state)
+		if index == current {
+			step.Call("setAttribute", "aria-current", "step")
+		} else {
+			step.Call("removeAttribute", "aria-current")
+		}
+	}
+}
+
+func setRoomSelectionDisabled(disabled bool) {
+	roomInput.Set("disabled", disabled)
+	connectButton.Set("disabled", disabled)
+	refreshRoomsButton.Set("disabled", disabled)
 }
 
 func refreshRooms() {
@@ -164,6 +214,13 @@ func startHealthCheck() {
 		return
 	}
 	healthActive = true
+	setRoomSelectionDisabled(true)
+	if roomID == "" {
+		setProgressStep(0)
+		setProgressStatus("Checking that the signaling server is available...")
+	} else {
+		setProgressStatus("Verifying the signaling server before connecting...")
+	}
 	healthStartedAt = js.Global().Get("Date").Call("now").Float()
 	healthAttempt = 0
 	healthRunID++
@@ -203,6 +260,15 @@ func pollHealth(runID int) {
 		if response.Get("ok").Bool() {
 			healthActive = false
 			retryHealthButton.Set("hidden", true)
+			setRoomSelectionDisabled(false)
+			if roomID == "" {
+				setProgressStep(1)
+				setProgressStatus("Server is ready. Choose or enter a room.")
+				setStatus("Choose a room and connect.")
+			} else {
+				setProgressStep(2)
+				setProgressStatus("Server is ready. Connecting to the selected room...")
+			}
 			waiters := healthWaiters
 			healthWaiters = nil
 			healthTargets = nil
@@ -239,6 +305,7 @@ func scheduleHealthRetry(runID int, reason string) {
 }
 
 func setHealthStatus(status string) {
+	setProgressStatus(status)
 	for _, target := range healthTargets {
 		target.Set("textContent", status)
 	}
@@ -248,34 +315,53 @@ func setupRoomListCallbacks() {
 	roomFetchResolved = keep(js.FuncOf(func(this js.Value, args []js.Value) any {
 		response := args[0]
 		if !response.Get("ok").Bool() {
-			roomFetchPending = false
 			roomListStatus.Set("textContent", fmt.Sprintf("Failed to load rooms (HTTP %d).", response.Get("status").Int()))
+			finishRoomFetch()
 			return nil
 		}
 		response.Call("json").Call("then", roomJSONResolved, roomJSONRejected)
 		return nil
 	}))
 	roomFetchRejected = keep(js.FuncOf(func(this js.Value, args []js.Value) any {
-		roomFetchPending = false
 		roomListStatus.Set("textContent", "Could not load rooms. Check the server or your network connection.")
+		finishRoomFetch()
 		return nil
 	}))
 	roomJSONResolved = keep(js.FuncOf(func(this js.Value, args []js.Value) any {
-		roomFetchPending = false
 		encoded := js.Global().Get("JSON").Call("stringify", args[0]).String()
 		var rooms []roomInfo
 		if err := json.Unmarshal([]byte(encoded), &rooms); err != nil {
 			roomListStatus.Set("textContent", "Could not read the room list response.")
+			finishRoomFetch()
 			return nil
 		}
 		renderRooms(rooms)
+		finishRoomFetch()
 		return nil
 	}))
 	roomJSONRejected = keep(js.FuncOf(func(this js.Value, args []js.Value) any {
-		roomFetchPending = false
 		roomListStatus.Set("textContent", "Could not read the room list response.")
+		finishRoomFetch()
 		return nil
 	}))
+}
+
+func finishRoomFetch() {
+	roomFetchPending = false
+	if roomRefreshQueued {
+		roomRefreshQueued = false
+		refreshRoomListAfterConnection()
+	}
+}
+
+func refreshRoomListAfterConnection() {
+	if roomFetchPending {
+		roomRefreshQueued = true
+		return
+	}
+	roomFetchPending = true
+	roomListStatus.Set("textContent", "Refreshing room list...")
+	fetchRoomList()
 }
 
 func renderRooms(rooms []roomInfo) {
@@ -304,7 +390,7 @@ func renderRooms(rooms []roomInfo) {
 		selectButton.Set("type", "button")
 		selectButton.Set("textContent", "Connect")
 		selectButton.Call("setAttribute", "data-room", room.Room)
-		selectButton.Set("disabled", !room.Available)
+		selectButton.Set("disabled", !room.Available || healthActive)
 
 		item.Call("appendChild", name)
 		item.Call("appendChild", status)
@@ -320,14 +406,13 @@ func connect() {
 		setStatus("Enter a room name.")
 		return
 	}
-	if !peerConnection.IsUndefined() && !peerConnection.IsNull() {
-		peerConnection.Call("close")
-	}
-	dataChannel = js.Undefined()
-	roomInput.Set("disabled", true)
-	connectButton.Set("disabled", true)
+	closePeerConnection()
+	setRoomSelectionDisabled(true)
+	setProgressStep(2)
+	setProgressStatus("Connecting to the selected room...")
 	messageInput.Set("disabled", true)
 	sendButton.Set("disabled", true)
+	leaveButton.Set("hidden", true)
 	myID = fmt.Sprintf("web-%d", time.Now().UnixNano())
 	role = ""
 	remoteDescSet = false
@@ -337,30 +422,41 @@ func connect() {
 
 func connectToSignaling() {
 	setStatus("Connecting to the signaling server...")
+	leaveButton.Set("hidden", false)
 	connectURL := defaultSignalingURL + "?room=" + url.QueryEscape(roomID)
-	webSocket = js.Global().Get("WebSocket").New(connectURL)
-	webSocket.Set("onopen", keep(js.FuncOf(func(this js.Value, args []js.Value) any {
-		setStatus("Waiting for a peer...")
-		sendSignal("hello", "", js.Undefined())
-		helloTimer = keep(js.FuncOf(func(this js.Value, args []js.Value) any {
-			if role == "" && webSocket.Get("readyState").Int() == 1 {
-				sendSignal("hello", "", js.Undefined())
-			}
+	signalingRunID++
+	runID := signalingRunID
+	socket := js.Global().Get("WebSocket").New(connectURL)
+	webSocket = socket
+	socket.Set("onopen", keep(js.FuncOf(func(this js.Value, args []js.Value) any {
+		if runID != signalingRunID {
 			return nil
-		}))
-		helloInterval = js.Global().Call("setInterval", helloTimer, 2000)
+		}
+		setStatus("Waiting for a peer...")
+		setProgressStatus("Room selected. Waiting for a peer to join...")
+		sendSignal("hello", "", js.Undefined())
+		startHello()
 		return nil
 	})))
-	webSocket.Set("onmessage", keep(js.FuncOf(func(this js.Value, args []js.Value) any {
+	socket.Set("onmessage", keep(js.FuncOf(func(this js.Value, args []js.Value) any {
+		if runID != signalingRunID {
+			return nil
+		}
 		handleSignal(args[0].Get("data").String())
 		return nil
 	})))
-	webSocket.Set("onerror", keep(js.FuncOf(func(this js.Value, args []js.Value) any {
+	socket.Set("onerror", keep(js.FuncOf(func(this js.Value, args []js.Value) any {
+		if runID != signalingRunID {
+			return nil
+		}
 		setStatus("Could not connect to the signaling server.")
 		enableReconnect()
 		return nil
 	})))
-	webSocket.Set("onclose", keep(js.FuncOf(func(this js.Value, args []js.Value) any {
+	socket.Set("onclose", keep(js.FuncOf(func(this js.Value, args []js.Value) any {
+		if runID != signalingRunID {
+			return nil
+		}
 		stopHello()
 		setStatus("Signaling connection closed. Check the room and reconnect.")
 		enableReconnect()
@@ -369,10 +465,18 @@ func connectToSignaling() {
 }
 
 func enableReconnect() {
-	roomInput.Set("disabled", false)
-	connectButton.Set("disabled", false)
+	closeCurrentConnections()
+	roomID = ""
+	role = ""
+	remoteDescSet = false
+	pendingICE = nil
+	setRoomSelectionDisabled(false)
+	leaveButton.Set("hidden", true)
 	messageInput.Set("disabled", true)
 	sendButton.Set("disabled", true)
+	setProgressStep(1)
+	setProgressStatus("Server is ready. Choose or enter a room.")
+	refreshRooms()
 }
 
 func handleSignal(raw string) {
@@ -382,10 +486,24 @@ func handleSignal(raw string) {
 	}
 
 	switch message.Get("type").String() {
+	case "peer_left":
+		closePeerConnection()
+		role = ""
+		remoteDescSet = false
+		pendingICE = nil
+		messageInput.Set("disabled", true)
+		sendButton.Set("disabled", true)
+		setProgressStep(2)
+		setProgressStatus("Your peer left. Waiting for someone else to join...")
+		setStatus("Peer left. The room is available for another participant.")
+		sendSignal("hello", "", js.Undefined())
+		startHello()
+		refreshRoomListAfterConnection()
 	case "hello":
 		if role != "" {
 			return
 		}
+		stopHello()
 		peerID := message.Get("senderId").String()
 		if myID < peerID {
 			role = "host"
@@ -435,16 +553,25 @@ func createPeerConnection() {
 			map[string]any{"urls": "stun:stun.l.google.com:19302"},
 		},
 	})
-	peerConnection = js.Global().Get("RTCPeerConnection").New(configuration)
-	peerConnection.Set("onicecandidate", keep(js.FuncOf(func(this js.Value, args []js.Value) any {
+	peerRunID++
+	runID := peerRunID
+	pc := js.Global().Get("RTCPeerConnection").New(configuration)
+	peerConnection = pc
+	pc.Set("onicecandidate", keep(js.FuncOf(func(this js.Value, args []js.Value) any {
+		if runID != peerRunID {
+			return nil
+		}
 		candidate := args[0].Get("candidate")
 		if !candidate.IsNull() && !candidate.IsUndefined() {
 			sendSignal("candidate", "candidate", candidate)
 		}
 		return nil
 	})))
-	peerConnection.Set("oniceconnectionstatechange", keep(js.FuncOf(func(this js.Value, args []js.Value) any {
-		state := peerConnection.Get("iceConnectionState").String()
+	pc.Set("oniceconnectionstatechange", keep(js.FuncOf(func(this js.Value, args []js.Value) any {
+		if runID != peerRunID {
+			return nil
+		}
+		state := pc.Get("iceConnectionState").String()
 		if state == "connected" || state == "completed" {
 			setStatus("P2P connection established.")
 		} else if state == "failed" {
@@ -454,7 +581,10 @@ func createPeerConnection() {
 		}
 		return nil
 	})))
-	peerConnection.Set("ondatachannel", keep(js.FuncOf(func(this js.Value, args []js.Value) any {
+	pc.Set("ondatachannel", keep(js.FuncOf(func(this js.Value, args []js.Value) any {
+		if runID != peerRunID {
+			return nil
+		}
 		setupDataChannel(args[0].Get("channel"))
 		return nil
 	})))
@@ -476,13 +606,21 @@ func setNegotiationStatus() {
 }
 
 func startOffer() {
+	pc := peerConnection
+	runID := peerRunID
 	dataChannel = peerConnection.Call("createDataChannel", "ppchat")
 	setupDataChannel(dataChannel)
 	setStatus("Creating offer...")
-	promise := peerConnection.Call("createOffer")
+	promise := pc.Call("createOffer")
 	then(promise, func(offer js.Value) {
+		if runID != peerRunID {
+			return
+		}
 		setStatus("Offer created. Setting local description...")
 		setLocalDescription(offer, func() {
+			if runID != peerRunID {
+				return
+			}
 			sendSignal("offer", "sdp", sessionDescriptionJSON(peerConnection.Get("localDescription")))
 			setStatus("Offer sent. Waiting for an answer...")
 		})
@@ -490,11 +628,22 @@ func startOffer() {
 }
 
 func handleOffer(offer js.Value) {
+	runID := peerRunID
 	setRemoteDescription(offer, func() {
+		if runID != peerRunID {
+			return
+		}
 		drainPendingICE()
-		promise := peerConnection.Call("createAnswer")
+		pc := peerConnection
+		promise := pc.Call("createAnswer")
 		then(promise, func(answer js.Value) {
+			if runID != peerRunID {
+				return
+			}
 			setLocalDescription(answer, func() {
+				if runID != peerRunID {
+					return
+				}
 				sendSignal("answer", "sdp", sessionDescriptionJSON(peerConnection.Get("localDescription")))
 				setNegotiationStatus()
 			})
@@ -510,13 +659,23 @@ func sessionDescriptionJSON(description js.Value) js.Value {
 }
 
 func setLocalDescription(description js.Value, done func()) {
-	then(peerConnection.Call("setLocalDescription", description), func(js.Value) {
+	pc := peerConnection
+	runID := peerRunID
+	then(pc.Call("setLocalDescription", description), func(js.Value) {
+		if runID != peerRunID {
+			return
+		}
 		done()
 	})
 }
 
 func setRemoteDescription(description js.Value, done func()) {
-	then(peerConnection.Call("setRemoteDescription", description), func(js.Value) {
+	pc := peerConnection
+	runID := peerRunID
+	then(pc.Call("setRemoteDescription", description), func(js.Value) {
+		if runID != peerRunID {
+			return
+		}
 		remoteDescSet = true
 		done()
 	})
@@ -530,26 +689,46 @@ func drainPendingICE() {
 }
 
 func addICECandidate(candidate js.Value) {
+	runID := peerRunID
 	iceCandidate := js.Global().Get("RTCIceCandidate").New(candidate)
-	then(peerConnection.Call("addIceCandidate", iceCandidate), func(js.Value) {})
+	then(peerConnection.Call("addIceCandidate", iceCandidate), func(js.Value) {
+		if runID != peerRunID {
+			return
+		}
+	})
 }
 
 func setupDataChannel(channel js.Value) {
 	dataChannel = channel
+	runID := peerRunID
 	dataChannel.Set("onopen", keep(js.FuncOf(func(this js.Value, args []js.Value) any {
+		if runID != peerRunID {
+			return nil
+		}
 		setStatus("P2P chat connected.")
+		setProgressStep(3)
+		setProgressStatus("Chat connected directly to your peer.")
+		leaveButton.Set("hidden", false)
 		messageInput.Set("disabled", false)
 		sendButton.Set("disabled", false)
 		messageInput.Call("focus")
+		refreshRoomListAfterConnection()
 		return nil
 	})))
 	dataChannel.Set("onclose", keep(js.FuncOf(func(this js.Value, args []js.Value) any {
+		if runID != peerRunID {
+			return nil
+		}
 		messageInput.Set("disabled", true)
 		sendButton.Set("disabled", true)
 		setStatus("Chat connection closed.")
+		refreshRoomListAfterConnection()
 		return nil
 	})))
 	dataChannel.Set("onmessage", keep(js.FuncOf(func(this js.Value, args []js.Value) any {
+		if runID != peerRunID {
+			return nil
+		}
 		appendMessage("Peer", args[0].Get("data").String())
 		return nil
 	})))
@@ -593,6 +772,76 @@ func stopHello() {
 		js.Global().Call("clearInterval", helloInterval)
 		helloInterval = js.Undefined()
 	}
+}
+
+func startHello() {
+	stopHello()
+	helloTimer = keep(js.FuncOf(func(this js.Value, args []js.Value) any {
+		if role == "" && !webSocket.IsUndefined() && webSocket.Get("readyState").Int() == 1 {
+			sendSignal("hello", "", js.Undefined())
+		}
+		return nil
+	}))
+	helloInterval = js.Global().Call("setInterval", helloTimer, 2000)
+}
+
+func closePeerConnection() {
+	peerRunID++
+	if !peerConnection.IsUndefined() && !peerConnection.IsNull() {
+		peerConnection.Call("close")
+	}
+	peerConnection = js.Undefined()
+	dataChannel = js.Undefined()
+}
+
+func closeCurrentConnections() {
+	stopHello()
+	signalingRunID++
+	if !webSocket.IsUndefined() && !webSocket.IsNull() && webSocket.Get("readyState").Int() < 2 {
+		sendSignal("leave", "", js.Undefined())
+		webSocket.Call("close", 1000, "leaving room")
+	}
+	webSocket = js.Undefined()
+	closePeerConnection()
+}
+
+func leaveRoom() {
+	stopHello()
+	socket := webSocket
+	waitForClose := !socket.IsUndefined() && !socket.IsNull() && socket.Get("readyState").Int() < 2
+	if waitForClose {
+		sendSignal("leave", "", js.Undefined())
+	}
+	signalingRunID++
+	webSocket = js.Undefined()
+	closePeerConnection()
+	roomID = ""
+	role = ""
+	remoteDescSet = false
+	pendingICE = nil
+	setRoomSelectionDisabled(false)
+	leaveButton.Set("hidden", true)
+	messageInput.Set("disabled", true)
+	sendButton.Set("disabled", true)
+	setProgressStep(1)
+	setProgressStatus("You left the room. Choose or enter a room.")
+	setStatus("You left the room.")
+	if !waitForClose {
+		refreshRoomListAfterConnection()
+		return
+	}
+
+	finished := false
+	finish := keep(js.FuncOf(func(this js.Value, args []js.Value) any {
+		if !finished {
+			finished = true
+			refreshRoomListAfterConnection()
+		}
+		return nil
+	}))
+	socket.Set("onclose", finish)
+	socket.Call("close", 1000, "leaving room")
+	js.Global().Call("setTimeout", finish, 500)
 }
 
 func then(promise js.Value, fulfilled func(js.Value)) {
