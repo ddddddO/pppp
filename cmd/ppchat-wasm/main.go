@@ -185,7 +185,7 @@ func setRoomSelectionDisabled(disabled bool) {
 	roomSelectionDisabled = disabled
 	roomInput.Set("disabled", disabled)
 	connectButton.Set("disabled", disabled)
-	refreshRoomsButton.Set("disabled", disabled)
+	refreshRoomsButton.Set("disabled", disabled && healthActive)
 	buttons := roomList.Call("querySelectorAll", "button[data-room]")
 	for index := 0; index < buttons.Get("length").Int(); index++ {
 		button := buttons.Index(index)
