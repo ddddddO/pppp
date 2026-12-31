@@ -30,45 +30,46 @@ type roomInfo struct {
 }
 
 var (
-	document           js.Value
-	statusElement      js.Value
-	progressStatus     js.Value
-	progressSteps      []js.Value
-	roomListStatus     js.Value
-	roomList           js.Value
-	roomInput          js.Value
-	connectButton      js.Value
-	leaveButton        js.Value
-	messageInput       js.Value
-	sendButton         js.Value
-	refreshRoomsButton js.Value
-	retryHealthButton  js.Value
-	messages           js.Value
-	webSocket          js.Value
-	peerConnection     js.Value
-	dataChannel        js.Value
-	helloInterval      js.Value
-	helloTimer         js.Func
-	myID               string
-	roomID             string
-	role               string
-	signalingRunID     int
-	peerRunID          int
-	remoteDescSet      bool
-	pendingICE         []js.Value
-	callbacks          []js.Func
-	roomFetchPending   bool
-	roomRefreshQueued  bool
-	roomFetchResolved  js.Func
-	roomFetchRejected  js.Func
-	roomJSONResolved   js.Func
-	roomJSONRejected   js.Func
-	healthActive       bool
-	healthStartedAt    float64
-	healthAttempt      int
-	healthRunID        int
-	healthTargets      []js.Value
-	healthWaiters      []func()
+	document              js.Value
+	statusElement         js.Value
+	progressStatus        js.Value
+	progressSteps         []js.Value
+	roomListStatus        js.Value
+	roomList              js.Value
+	roomInput             js.Value
+	connectButton         js.Value
+	leaveButton           js.Value
+	messageInput          js.Value
+	sendButton            js.Value
+	refreshRoomsButton    js.Value
+	retryHealthButton     js.Value
+	messages              js.Value
+	webSocket             js.Value
+	peerConnection        js.Value
+	dataChannel           js.Value
+	helloInterval         js.Value
+	helloTimer            js.Func
+	myID                  string
+	roomID                string
+	role                  string
+	signalingRunID        int
+	peerRunID             int
+	remoteDescSet         bool
+	pendingICE            []js.Value
+	callbacks             []js.Func
+	roomSelectionDisabled bool
+	roomFetchPending      bool
+	roomRefreshQueued     bool
+	roomFetchResolved     js.Func
+	roomFetchRejected     js.Func
+	roomJSONResolved      js.Func
+	roomJSONRejected      js.Func
+	healthActive          bool
+	healthStartedAt       float64
+	healthAttempt         int
+	healthRunID           int
+	healthTargets         []js.Value
+	healthWaiters         []func()
 )
 
 func main() {
@@ -181,9 +182,17 @@ func setProgressStep(current int) {
 }
 
 func setRoomSelectionDisabled(disabled bool) {
+	roomSelectionDisabled = disabled
 	roomInput.Set("disabled", disabled)
 	connectButton.Set("disabled", disabled)
 	refreshRoomsButton.Set("disabled", disabled)
+	buttons := roomList.Call("querySelectorAll", "button[data-room]")
+	for index := 0; index < buttons.Get("length").Int(); index++ {
+		button := buttons.Index(index)
+		available := button.Call("getAttribute", "data-available").String() == "true"
+		room := button.Call("getAttribute", "data-room").String()
+		button.Set("disabled", !available || disabled || room == roomID)
+	}
 }
 
 func refreshRooms() {
@@ -390,7 +399,8 @@ func renderRooms(rooms []roomInfo) {
 		selectButton.Set("type", "button")
 		selectButton.Set("textContent", "Connect")
 		selectButton.Call("setAttribute", "data-room", room.Room)
-		selectButton.Set("disabled", !room.Available || healthActive)
+		selectButton.Call("setAttribute", "data-available", fmt.Sprintf("%t", room.Available))
+		selectButton.Set("disabled", !room.Available || healthActive || roomSelectionDisabled || room.Room == roomID)
 
 		item.Call("appendChild", name)
 		item.Call("appendChild", status)
@@ -421,6 +431,7 @@ func connect() {
 }
 
 func connectToSignaling() {
+	setRoomSelectionDisabled(true)
 	setStatus("Connecting to the signaling server...")
 	leaveButton.Set("hidden", false)
 	connectURL := defaultSignalingURL + "?room=" + url.QueryEscape(roomID)
@@ -432,6 +443,7 @@ func connectToSignaling() {
 		if runID != signalingRunID {
 			return nil
 		}
+		refreshRoomListAfterConnection()
 		setStatus("Waiting for a peer...")
 		setProgressStatus("Room selected. Waiting for a peer to join...")
 		sendSignal("hello", "", js.Undefined())
