@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -56,6 +57,84 @@ func TestRoomListEndpoint(t *testing.T) {
 				t.Fatalf("roomListEndpoint() = %q, want %q", got, tt.want)
 			}
 		})
+	}
+}
+
+func TestInvitationEndpoint(t *testing.T) {
+	got, err := invitationEndpoint("wss://example.test/service/ws_ppchat?room=ignored")
+	if err != nil {
+		t.Fatalf("invitationEndpoint() error = %v", err)
+	}
+	if want := "https://example.test/service/api/ppchat/invitations"; got != want {
+		t.Fatalf("invitationEndpoint() = %q, want %q", got, want)
+	}
+}
+
+func TestCreateAndValidateInvitation(t *testing.T) {
+	roomID := "invite_1234567890.ABC.randomSignature"
+	requests := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/ppchat/invitations" {
+			http.NotFound(w, r)
+			return
+		}
+		requests++
+		switch r.Method {
+		case http.MethodPost:
+			fmt.Fprintf(w, `{"room":%q,"expiresAt":"2030-01-02T03:04:05Z"}`, roomID)
+		case http.MethodGet:
+			if got := r.URL.Query().Get("room"); got != roomID {
+				t.Errorf("validated room = %q, want %q", got, roomID)
+			}
+			fmt.Fprintf(w, `{"room":%q,"expiresAt":"2030-01-02T03:04:05Z"}`, roomID)
+		default:
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		}
+	}))
+	defer server.Close()
+	signalingURL := "ws" + strings.TrimPrefix(server.URL, "http") + "/ws_ppchat"
+
+	created, err := createInvitation(signalingURL)
+	if err != nil {
+		t.Fatalf("createInvitation() error = %v", err)
+	}
+	if created.Room != roomID {
+		t.Fatalf("created room = %q, want %q", created.Room, roomID)
+	}
+	validated, err := validateInvitation(signalingURL, roomID)
+	if err != nil {
+		t.Fatalf("validateInvitation() error = %v", err)
+	}
+	if validated.Room != roomID {
+		t.Fatalf("validated room = %q, want %q", validated.Room, roomID)
+	}
+	if requests != 2 {
+		t.Fatalf("invitation API request count = %d, want 2", requests)
+	}
+}
+
+func TestInvitationURLHelpers(t *testing.T) {
+	roomID := "invite_1234567890.abc.xyz"
+	webURL, err := invitationURL("https://example.test/ppchat/?lang=en#section", roomID)
+	if err != nil {
+		t.Fatalf("invitationURL() error = %v", err)
+	}
+	if want := "https://example.test/ppchat/?lang=en&room=" + url.QueryEscape(roomID); webURL != want {
+		t.Fatalf("invitationURL() = %q, want %q", webURL, want)
+	}
+
+	got, err := roomFromInvitationURL(webURL)
+	if err != nil {
+		t.Fatalf("roomFromInvitationURL() error = %v", err)
+	}
+	if got != roomID {
+		t.Fatalf("roomFromInvitationURL() = %q, want %q", got, roomID)
+	}
+	if _, err := roomFromInvitationURL("https://example.test/ppchat/"); err == nil {
+		t.Fatal("roomFromInvitationURL() accepted a URL without a room parameter")
+	}
+	if _, err := invitationURL("javascript:alert(1)", roomID); err == nil {
+		t.Fatal("invitationURL() accepted an unsafe scheme")
 	}
 }
 

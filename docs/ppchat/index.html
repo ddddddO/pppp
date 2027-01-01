@@ -141,6 +141,17 @@
         .room-status.available { color: #86efac; }
         .room-status.full { color: #fca5a5; }
         #refresh-rooms { align-self: center; margin-bottom: 0; }
+        #create-invite { margin-top: 10px; }
+        .invite-panel {
+            padding: 16px;
+            margin-top: 18px;
+            border: 1px solid #0f766e;
+            border-radius: 10px;
+            background: #142f35;
+        }
+        .invite-panel h2 { margin: 0; font-size: 1.05rem; }
+        .invite-panel p { margin: 8px 0 12px; }
+        #invite-status { min-height: 1.5em; margin-bottom: 0; }
         #messages {
             display: flex;
             flex-direction: column;
@@ -234,6 +245,16 @@
                 <button id="connect" type="button" disabled>Connect</button>
                 <button id="leave" type="button" hidden>Leave</button>
             </div>
+            <button id="create-invite" type="button" disabled>Create invite link</button>
+            <section id="invite-panel" class="invite-panel" aria-label="Invite link" hidden>
+                <h2>Invite link</h2>
+                <p id="invite-expiry-status" role="status" aria-live="polite"></p>
+                <div class="row">
+                    <input id="invite-url" type="text" aria-label="Invite URL" readonly>
+                    <button id="copy-invite" type="button">Copy link</button>
+                </div>
+                <p id="invite-status" role="status" aria-live="polite"></p>
+            </section>
             <p id="status" role="status" aria-live="polite"></p>
             <button id="retry-health" type="button" hidden>Retry server check</button>
         </section>

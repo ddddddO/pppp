@@ -5,6 +5,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"net/url"
 	"strings"
 	"syscall/js"
@@ -15,7 +16,9 @@ const (
 	defaultSignalingURL = "wss://pppp-9hxy.onrender.com/ws_ppchat"
 	healthCheckURL      = "https://pppp-9hxy.onrender.com/healthz"
 	roomsAPIURL         = "https://pppp-9hxy.onrender.com/api/ppchat/rooms"
+	invitationsAPIURL   = "https://pppp-9hxy.onrender.com/api/ppchat/invitations"
 	defaultRoom         = "room1"
+	inviteRoomPrefix    = "invite_"
 
 	healthCheckTimeout   = 2 * time.Minute
 	healthRequestTimeout = 10 * time.Second
@@ -29,6 +32,11 @@ type roomInfo struct {
 	Available bool   `json:"available"`
 }
 
+type invitationInfo struct {
+	Room      string `json:"room"`
+	ExpiresAt string `json:"expiresAt"`
+}
+
 var (
 	document           js.Value
 	statusElement      js.Value
@@ -38,6 +46,12 @@ var (
 	roomList           js.Value
 	roomInput          js.Value
 	connectButton      js.Value
+	createInviteButton js.Value
+	invitePanel        js.Value
+	inviteURLInput     js.Value
+	inviteExpiryStatus js.Value
+	inviteStatus       js.Value
+	copyInviteButton   js.Value
 	leaveButton        js.Value
 	messageInput       js.Value
 	sendButton         js.Value
@@ -51,6 +65,9 @@ var (
 	helloTimer         js.Func
 	myID               string
 	roomID             string
+	inviteRoomID       string
+	inviteExpiresAt    int64
+	inviteCountdown    js.Value
 	role               string
 	signalingRunID     int
 	peerRunID          int
@@ -59,6 +76,7 @@ var (
 	callbacks          []js.Func
 	roomSwitching      bool
 	roomSwitchRunID    int
+	inviteRequestRunID int
 	roomFetchPending   bool
 	roomRefreshQueued  bool
 	roomFetchResolved  js.Func
@@ -84,6 +102,12 @@ func main() {
 	}
 	roomInput = document.Call("getElementById", "room")
 	connectButton = document.Call("getElementById", "connect")
+	createInviteButton = document.Call("getElementById", "create-invite")
+	invitePanel = document.Call("getElementById", "invite-panel")
+	inviteURLInput = document.Call("getElementById", "invite-url")
+	inviteExpiryStatus = document.Call("getElementById", "invite-expiry-status")
+	inviteStatus = document.Call("getElementById", "invite-status")
+	copyInviteButton = document.Call("getElementById", "copy-invite")
 	leaveButton = document.Call("getElementById", "leave")
 	messageInput = document.Call("getElementById", "message")
 	sendButton = document.Call("getElementById", "send")
@@ -94,14 +118,24 @@ func main() {
 	retryHealthButton = document.Call("getElementById", "retry-health")
 
 	query := js.Global().Get("URLSearchParams").New(js.Global().Get("location").Get("search"))
+	queryRoom := ""
 	if query.Call("has", "room").Bool() {
-		roomInput.Set("value", query.Call("get", "room").String())
+		queryRoom = query.Call("get", "room").String()
+		roomInput.Set("value", queryRoom)
 	} else {
 		roomInput.Set("value", defaultRoom)
 	}
 
 	connectButton.Set("onclick", keep(js.FuncOf(func(this js.Value, args []js.Value) any {
 		connect()
+		return nil
+	})))
+	createInviteButton.Set("onclick", keep(js.FuncOf(func(this js.Value, args []js.Value) any {
+		createInvite()
+		return nil
+	})))
+	copyInviteButton.Set("onclick", keep(js.FuncOf(func(this js.Value, args []js.Value) any {
+		copyInviteLink()
 		return nil
 	})))
 	leaveButton.Set("onclick", keep(js.FuncOf(func(this js.Value, args []js.Value) any {
@@ -129,6 +163,7 @@ func main() {
 		return nil
 	})))
 	js.Global().Call("addEventListener", "pagehide", keep(js.FuncOf(func(this js.Value, args []js.Value) any {
+		clearInviteCountdown()
 		closeCurrentConnections()
 		return nil
 	})))
@@ -149,6 +184,11 @@ func main() {
 	sendButton.Set("disabled", true)
 	setupRoomListCallbacks()
 	refreshRooms()
+	if strings.HasPrefix(queryRoom, inviteRoomPrefix) {
+		ensureServerReady(statusElement, func() {
+			validateInvite(queryRoom)
+		})
+	}
 	<-make(chan struct{})
 }
 
@@ -185,6 +225,7 @@ func setProgressStep(current int) {
 func setRoomSelectionDisabled(disabled bool) {
 	roomInput.Set("disabled", disabled || roomSwitching)
 	connectButton.Set("disabled", disabled || roomSwitching)
+	createInviteButton.Set("disabled", disabled || roomSwitching)
 	refreshRoomsButton.Set("disabled", disabled && healthActive)
 	updateRoomConnectButtons()
 }
@@ -414,6 +455,190 @@ func renderRooms(rooms []roomInfo) {
 	roomListStatus.Set("textContent", fmt.Sprintf("%d active room(s)", len(rooms)))
 }
 
+func createInvite() {
+	if healthActive || roomSwitching || createInviteButton.Get("disabled").Bool() {
+		return
+	}
+	inviteRequestRunID++
+	runID := inviteRequestRunID
+	setRoomSelectionDisabled(true)
+	setStatus("Creating an invite link...")
+	requestInvitation(http.MethodPost, "", func(invitation invitationInfo) {
+		if runID != inviteRequestRunID {
+			return
+		}
+		expiresAt, err := time.Parse(time.RFC3339Nano, invitation.ExpiresAt)
+		if err != nil || invitation.Room == "" || !expiresAt.After(time.Now()) {
+			setStatus("The server returned an invalid invitation.")
+			setRoomSelectionDisabled(false)
+			return
+		}
+		roomInput.Set("value", invitation.Room)
+		showInvitation(invitation.Room, expiresAt)
+		connect()
+	}, func(message string) {
+		if runID != inviteRequestRunID {
+			return
+		}
+		setStatus(message)
+		setRoomSelectionDisabled(false)
+	})
+}
+
+func validateInvite(roomID string) {
+	setStatus("Checking the invitation link...")
+	requestInvitation(http.MethodGet, roomID, func(invitation invitationInfo) {
+		if invitation.Room != roomID {
+			setStatus("The server returned a different invitation room.")
+			return
+		}
+		expiresAt, err := time.Parse(time.RFC3339Nano, invitation.ExpiresAt)
+		if err != nil || !expiresAt.After(time.Now()) {
+			setStatus("This invitation has expired.")
+			return
+		}
+		roomInput.Set("value", roomID)
+		setStatus("Invitation verified. Connecting to the room...")
+		connect()
+	}, func(message string) {
+		setStatus(message)
+		setProgressStatus(message)
+	})
+}
+
+func requestInvitation(method, roomID string, succeeded func(invitationInfo), failed func(string)) {
+	endpoint := invitationsAPIURL
+	options := map[string]any{
+		"method": method,
+		"cache":  "no-store",
+	}
+	if method == http.MethodGet {
+		endpoint += "?room=" + url.QueryEscape(roomID)
+	}
+	promise := js.Global().Call("fetch", endpoint, js.ValueOf(options))
+	resolved := keep(js.FuncOf(func(this js.Value, args []js.Value) any {
+		response := args[0]
+		if !response.Get("ok").Bool() {
+			status := response.Get("status").Int()
+			switch {
+			case method == http.MethodGet && status == http.StatusGone:
+				failed("This invitation has expired.")
+			case method == http.MethodGet && status == http.StatusNotFound:
+				failed("This invitation link is invalid.")
+			default:
+				failed(fmt.Sprintf("Could not %s invitation (HTTP %d).", invitationAction(method), status))
+			}
+			return nil
+		}
+		parsed := keep(js.FuncOf(func(this js.Value, args []js.Value) any {
+			encoded := js.Global().Get("JSON").Call("stringify", args[0]).String()
+			var invitation invitationInfo
+			if err := json.Unmarshal([]byte(encoded), &invitation); err != nil {
+				failed("Could not read the invitation response.")
+				return nil
+			}
+			succeeded(invitation)
+			return nil
+		}))
+		rejected := keep(js.FuncOf(func(this js.Value, args []js.Value) any {
+			failed("Could not read the invitation response.")
+			return nil
+		}))
+		response.Call("json").Call("then", parsed, rejected)
+		return nil
+	}))
+	rejected := keep(js.FuncOf(func(this js.Value, args []js.Value) any {
+		failed("Could not reach the signaling server to process the invitation.")
+		return nil
+	}))
+	promise.Call("then", resolved, rejected)
+}
+
+func invitationAction(method string) string {
+	if method == http.MethodPost {
+		return "create"
+	}
+	return "validate"
+}
+
+func showInvitation(roomID string, expiresAt time.Time) {
+	clearInviteCountdown()
+	inviteRoomID = roomID
+	inviteExpiresAt = expiresAt.UnixMilli()
+	invitePanel.Set("hidden", false)
+	createInviteButton.Set("hidden", true)
+	inviteURLInput.Set("value", invitationURL(roomID))
+	inviteStatus.Set("textContent", "")
+	copyInviteButton.Set("disabled", false)
+	updateInviteCountdown()
+	timer := keep(js.FuncOf(func(this js.Value, args []js.Value) any {
+		updateInviteCountdown()
+		return nil
+	}))
+	inviteCountdown = js.Global().Call("setInterval", timer, 1000)
+}
+
+func invitationURL(roomID string) string {
+	pageURL := js.Global().Get("URL").New(js.Global().Get("location").Get("href"))
+	pageURL.Get("searchParams").Call("set", "room", roomID)
+	return pageURL.Get("href").String()
+}
+
+func updateInviteCountdown() {
+	remainingMillis := inviteExpiresAt - int64(js.Global().Get("Date").Call("now").Float())
+	if remainingMillis <= 0 {
+		inviteExpiryStatus.Set("textContent", "This invitation has expired. People already in the room can keep chatting.")
+		copyInviteButton.Set("disabled", true)
+		clearInviteCountdown()
+		return
+	}
+	remainingSeconds := (remainingMillis + 999) / 1000
+	inviteExpiryStatus.Set("textContent", fmt.Sprintf("This link can be used to join for %02d:%02d.", remainingSeconds/60, remainingSeconds%60))
+}
+
+func clearInviteCountdown() {
+	if !inviteCountdown.IsUndefined() && !inviteCountdown.IsNull() {
+		js.Global().Call("clearInterval", inviteCountdown)
+		inviteCountdown = js.Undefined()
+	}
+}
+
+func clearInvitation() {
+	inviteRequestRunID++
+	clearInviteCountdown()
+	inviteRoomID = ""
+	inviteExpiresAt = 0
+	invitePanel.Set("hidden", true)
+	createInviteButton.Set("hidden", false)
+	inviteURLInput.Set("value", "")
+	inviteExpiryStatus.Set("textContent", "")
+	inviteStatus.Set("textContent", "")
+	copyInviteButton.Set("disabled", false)
+}
+
+func copyInviteLink() {
+	if inviteRoomID == "" || inviteExpiresAt <= int64(js.Global().Get("Date").Call("now").Float()) {
+		return
+	}
+	clipboard := js.Global().Get("navigator").Get("clipboard")
+	if clipboard.IsUndefined() || clipboard.IsNull() {
+		inviteURLInput.Call("select")
+		inviteStatus.Set("textContent", "Clipboard access is unavailable. Select and copy the link above.")
+		return
+	}
+	promise := clipboard.Call("writeText", inviteURLInput.Get("value").String())
+	succeeded := keep(js.FuncOf(func(this js.Value, args []js.Value) any {
+		inviteStatus.Set("textContent", "Invite link copied.")
+		return nil
+	}))
+	failed := keep(js.FuncOf(func(this js.Value, args []js.Value) any {
+		inviteURLInput.Call("select")
+		inviteStatus.Set("textContent", "Could not copy the link. Select and copy it above.")
+		return nil
+	}))
+	promise.Call("then", succeeded).Call("catch", failed)
+}
+
 func connect() {
 	if roomSwitching {
 		return
@@ -422,6 +647,9 @@ func connect() {
 	if targetRoom == "" {
 		setStatus("Enter a room name.")
 		return
+	}
+	if inviteRoomID != "" && targetRoom != inviteRoomID {
+		clearInvitation()
 	}
 	if targetRoom == roomID && !webSocket.IsUndefined() && !webSocket.IsNull() && webSocket.Get("readyState").Int() < 2 {
 		return
@@ -434,6 +662,9 @@ func connect() {
 }
 
 func startConnection(targetRoom string) {
+	if inviteRoomID != "" && targetRoom != inviteRoomID {
+		clearInvitation()
+	}
 	roomSwitchRunID++
 	roomSwitching = true
 	roomID = targetRoom
@@ -887,6 +1118,8 @@ func closeCurrentConnections() {
 func leaveRoom() {
 	roomSwitchRunID++
 	roomSwitching = false
+	inviteRequestRunID++
+	clearInvitation()
 	stopHello()
 	socket := webSocket
 	waitForClose := !socket.IsUndefined() && !socket.IsNull() && socket.Get("readyState").Int() < 2

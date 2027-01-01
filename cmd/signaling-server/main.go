@@ -97,9 +97,13 @@ func main() {
 
 	http.HandleFunc("/ws_pingpong", handleWSPingPong)
 	http.HandleFunc("/healthz", handleHealth)
-	ppchatSignalingServer := NewPPChatSignalingServer()
+	ppchatSignalingServer, err := NewPPChatSignalingServer()
+	if err != nil {
+		log.Fatalf("Failed to initialize ppchat signaling server: %v", err)
+	}
 	http.HandleFunc("/ws_ppchat", ppchatSignalingServer.handleWSPPChat)
 	http.HandleFunc("/api/ppchat/rooms", ppchatSignalingServer.handlePPChatRooms)
+	http.HandleFunc("/api/ppchat/invitations", ppchatSignalingServer.handlePPChatInvitations)
 
 	log.Printf("Signaling server listening on :%s...", port)
 	if err := http.ListenAndServe(":"+port, nil); err != nil {
