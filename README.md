@@ -113,6 +113,10 @@ sequenceDiagram
 |:---:|:---:|:---:|:---:|
 | <img src="./assets/ppchat/web-progress.png" height="360" alt="ppChat web progress and room selection"> | <img src="./assets/ppchat/pc.png" height="360" alt="ppChat web chat"> | <img src="./assets/ppchat/mobile1.png" height="360" alt="ppChat mobile room list"> | <img src="./assets/ppchat/mobile2.png" height="360" alt="ppChat mobile chat"> |
 
+| PC: Invite link | Mobile: Invite link |
+|:---:|:---:|
+| <img src="./assets/ppchat/pc-invite.png" height="420" alt="ppChat web invitation link after creating a private room"> | <img src="./assets/ppchat/mobile-invite.png" height="420" alt="ppChat mobile invitation link after creating a private room"> |
+
 Browser version: https://ddddddo.github.io/pppp/ppchat/
 
 The browser version lists active rooms and their availability (1/2 clients means available; 2/2 means full). The list is fetched when the page loads and can be refreshed with the Refresh button. While connected or waiting in a room, you can connect to another available room from the list; the current room is left automatically and the list is refreshed. Room names appear in the public list, so do not include confidential or personal information.
