@@ -22,6 +22,7 @@ import (
 )
 
 const signalingStartupTimeout = 2 * time.Minute
+const defaultPPChatWebURL = "https://ddddddo.github.io/pppp/ppchat/"
 
 var healthRetryDelays = []time.Duration{
 	2 * time.Second,
@@ -44,8 +45,31 @@ func main() {
 	serverURL := flag.String("server", "wss://pppp-9hxy.onrender.com/ws_ppchat", "Signaling server URL.")
 	roomID := flag.String("room", "room1", "Room ID to join.")
 	listRooms := flag.Bool("list-rooms", false, "List active ppchat rooms and exit.")
+	createInvite := flag.Bool("invite", false, "Create an invite link and join its private room.")
+	inviteURL := flag.String("invite-url", "", "Join a private room using its invitation URL.")
+	webURL := flag.String("web-url", defaultPPChatWebURL, "ppChat web URL used to build the invite link.")
 	debug := flag.Bool("debug", false, "Output detailed logs.")
 	flag.Parse()
+
+	if *createInvite && *inviteURL != "" {
+		log.Fatal("Use either -invite or -invite-url, not both.")
+	}
+	if *listRooms && (*createInvite || *inviteURL != "") {
+		log.Fatal("-list-rooms cannot be combined with invitation flags.")
+	}
+	if *createInvite {
+		if _, err := invitationURL(*webURL, "room"); err != nil {
+			log.Fatalf("[Invite] Invalid ppChat web URL: %v", err)
+		}
+	}
+	inviteRoomID := ""
+	if *inviteURL != "" {
+		var err error
+		inviteRoomID, err = roomFromInvitationURL(*inviteURL)
+		if err != nil {
+			log.Fatalf("[Invite] Invalid invitation URL: %v", err)
+		}
+	}
 
 	if *listRooms {
 		if err := ensureSignalingReady(*serverURL, os.Stderr); err != nil {
@@ -62,6 +86,27 @@ func main() {
 	// 2. シグナリングサーバー (WebSocket) に接続
 	if err := ensureSignalingReady(*serverURL, os.Stderr); err != nil {
 		log.Fatalf("[Health] Signaling server did not become ready: %v", err)
+	}
+	if *createInvite {
+		invitation, err := createInvitation(*serverURL)
+		if err != nil {
+			log.Fatalf("[Invite] Failed to create invitation: %v", err)
+		}
+		*roomID = invitation.Room
+		link, err := invitationURL(*webURL, invitation.Room)
+		if err != nil {
+			log.Fatalf("[Invite] Failed to build invitation URL: %v", err)
+		}
+		if _, err := fmt.Fprintf(os.Stdout, "[Invite] Link (valid until %s):\n%s\n", invitation.ExpiresAt.Local().Format(time.RFC3339), link); err != nil {
+			log.Fatalf("[Invite] Failed to print invitation link: %v", err)
+		}
+	}
+	if inviteRoomID != "" {
+		invitation, err := validateInvitation(*serverURL, inviteRoomID)
+		if err != nil {
+			log.Fatalf("[Invite] Could not join invitation: %v", err)
+		}
+		*roomID = invitation.Room
 	}
 	connectURL := fmt.Sprintf("%s?room=%s", *serverURL, *roomID)
 	log.Printf("[Signaling] Connecting to server: %s ...", connectURL)
@@ -401,6 +446,90 @@ type roomInfo struct {
 	Room      string `json:"room"`
 	Connected int    `json:"connected"`
 	Available bool   `json:"available"`
+}
+
+type invitationInfo struct {
+	Room      string    `json:"room"`
+	ExpiresAt time.Time `json:"expiresAt"`
+}
+
+func createInvitation(signalingURL string) (invitationInfo, error) {
+	endpoint, err := invitationEndpoint(signalingURL)
+	if err != nil {
+		return invitationInfo{}, err
+	}
+	request, err := http.NewRequest(http.MethodPost, endpoint, nil)
+	if err != nil {
+		return invitationInfo{}, fmt.Errorf("create invitation request: %w", err)
+	}
+	return requestInvitation(request)
+}
+
+func validateInvitation(signalingURL, roomID string) (invitationInfo, error) {
+	endpoint, err := invitationEndpoint(signalingURL)
+	if err != nil {
+		return invitationInfo{}, err
+	}
+	request, err := http.NewRequest(http.MethodGet, endpoint+"?room="+url.QueryEscape(roomID), nil)
+	if err != nil {
+		return invitationInfo{}, fmt.Errorf("create invitation validation request: %w", err)
+	}
+	return requestInvitation(request)
+}
+
+func invitationEndpoint(signalingURL string) (string, error) {
+	return httpEndpoint(signalingURL, "/api/ppchat/invitations", "/ws_ppchat")
+}
+
+func requestInvitation(request *http.Request) (invitationInfo, error) {
+	client := &http.Client{Timeout: 10 * time.Second}
+	response, err := client.Do(request)
+	if err != nil {
+		return invitationInfo{}, fmt.Errorf("%s %s: %w", request.Method, request.URL, err)
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		return invitationInfo{}, fmt.Errorf("%s %s returned %s", request.Method, request.URL, response.Status)
+	}
+
+	var invitation invitationInfo
+	if err := json.NewDecoder(response.Body).Decode(&invitation); err != nil {
+		return invitationInfo{}, fmt.Errorf("decode invitation response: %w", err)
+	}
+	return invitation, nil
+}
+
+func roomFromInvitationURL(inviteURL string) (string, error) {
+	parsed, err := url.ParseRequestURI(inviteURL)
+	if err != nil {
+		return "", fmt.Errorf("parse URL: %w", err)
+	}
+	if parsed.Scheme != "https" && parsed.Scheme != "http" {
+		return "", fmt.Errorf("URL scheme must be http or https")
+	}
+	if parsed.Host == "" {
+		return "", fmt.Errorf("URL must include a host")
+	}
+	roomID := parsed.Query().Get("room")
+	if roomID == "" {
+		return "", fmt.Errorf("URL is missing the room query parameter")
+	}
+	return roomID, nil
+}
+
+func invitationURL(webURL, roomID string) (string, error) {
+	parsed, err := url.Parse(webURL)
+	if err != nil {
+		return "", fmt.Errorf("parse ppChat web URL: %w", err)
+	}
+	if (parsed.Scheme != "https" && parsed.Scheme != "http") || parsed.Host == "" {
+		return "", fmt.Errorf("ppChat web URL must be an absolute http or https URL")
+	}
+	query := parsed.Query()
+	query.Set("room", roomID)
+	parsed.RawQuery = query.Encode()
+	parsed.Fragment = ""
+	return parsed.String(), nil
 }
 
 func printRoomList(out io.Writer, signalingURL string) error {
