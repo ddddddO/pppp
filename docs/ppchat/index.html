@@ -4,6 +4,11 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="theme-color" content="#111827">
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-title" content="ppChat">
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+    <link rel="manifest" href="./manifest.webmanifest">
+    <link rel="apple-touch-icon" href="./icon-180.png">
     <title>ppChat - P2P Chat</title>
     <style>
         :root {
@@ -230,6 +235,7 @@
     <main>
         <h1>ppChat</h1>
         <p>A peer-to-peer chat using WebRTC DataChannels. You can connect to the same room as the ppchat CLI.</p>
+        <button id="install-app" type="button" hidden>Install ppChat</button>
 
         <section class="connection" aria-label="Connection settings">
             <ol id="progress-steps" aria-label="Connection progress">
@@ -298,6 +304,27 @@
     </footer>
     <script src="../wasm_exec.js"></script>
     <script>
+        if ("serviceWorker" in navigator) {
+            navigator.serviceWorker.register("./service-worker.js").catch((error) => {
+                console.error("Failed to register service worker:", error);
+            });
+        }
+
+        let installPrompt;
+        const installButton = document.getElementById("install-app");
+        window.addEventListener("beforeinstallprompt", (event) => {
+            event.preventDefault();
+            installPrompt = event;
+            installButton.hidden = false;
+        });
+        installButton.addEventListener("click", async () => {
+            if (!installPrompt) return;
+            installPrompt.prompt();
+            await installPrompt.userChoice;
+            installPrompt = undefined;
+            installButton.hidden = true;
+        });
+
         const go = new Go();
         WebAssembly.instantiateStreaming(fetch("main.wasm"), go.importObject)
             .then(({ instance }) => go.run(instance))

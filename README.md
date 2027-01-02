@@ -119,6 +119,8 @@ sequenceDiagram
 
 Browser version: https://ddddddo.github.io/pppp/ppchat/
 
+You can add ppChat to your phone's home screen: on iPhone, open the page in Safari, tap **Share**, then **Add to Home Screen**; on Android, open it in Chrome and select **Install app** or **Add to Home screen** from the menu. The installed app still needs an internet connection to connect to the signaling server and chat.
+
 The browser version lists active rooms and their availability (1/2 clients means available; 2/2 means full). The list is fetched when the page loads and can be refreshed with the Refresh button. While connected or waiting in a room, you can connect to another available room from the list; the current room is left automatically and the list is refreshed. Room names appear in the public list, so do not include confidential or personal information.
 
 The web client shows progress through signaling-server availability, room selection, and chat. Use **Leave** or reload the page to leave; the other participant will remain in the room and can be joined by someone else. The room list refreshes after joining a room and again after chat connects. The CLI leaves its room when it exits, including with Ctrl+C, and waits in the room for a replacement peer if the other participant leaves.
