@@ -45,6 +45,7 @@ var (
 	roomListStatus     js.Value
 	roomList           js.Value
 	roomInput          js.Value
+	inviteError        js.Value
 	connectButton      js.Value
 	createInviteButton js.Value
 	invitePanel        js.Value
@@ -101,6 +102,7 @@ func main() {
 		document.Call("getElementById", "step-chat"),
 	}
 	roomInput = document.Call("getElementById", "room")
+	inviteError = document.Call("getElementById", "invite-error")
 	connectButton = document.Call("getElementById", "connect")
 	createInviteButton = document.Call("getElementById", "create-invite")
 	invitePanel = document.Call("getElementById", "invite-panel")
@@ -203,6 +205,18 @@ func setStatus(status string) {
 
 func setProgressStatus(status string) {
 	progressStatus.Set("textContent", status)
+}
+
+func showInviteError(message string) {
+	inviteError.Set("textContent", message)
+	inviteError.Set("hidden", false)
+	setStatus(message)
+	setProgressStatus(message)
+}
+
+func clearInviteError() {
+	inviteError.Set("textContent", "")
+	inviteError.Set("hidden", true)
 }
 
 func setProgressStep(current int) {
@@ -459,6 +473,7 @@ func createInvite() {
 	if healthActive || roomSwitching || createInviteButton.Get("disabled").Bool() {
 		return
 	}
+	clearInviteError()
 	inviteRequestRunID++
 	runID := inviteRequestRunID
 	setRoomSelectionDisabled(true)
@@ -489,20 +504,19 @@ func validateInvite(roomID string) {
 	setStatus("Checking the invitation link...")
 	requestInvitation(http.MethodGet, roomID, func(invitation invitationInfo) {
 		if invitation.Room != roomID {
-			setStatus("The server returned a different invitation room.")
+			showInviteError("This invitation link is invalid. Ask the person who shared it to create a new link.")
 			return
 		}
 		expiresAt, err := time.Parse(time.RFC3339Nano, invitation.ExpiresAt)
 		if err != nil || !expiresAt.After(time.Now()) {
-			setStatus("This invitation has expired.")
+			showInviteError("This invitation link has expired. Ask the person who shared it to create a new link.")
 			return
 		}
 		roomInput.Set("value", roomID)
 		setStatus("Invitation verified. Connecting to the room...")
 		connect()
 	}, func(message string) {
-		setStatus(message)
-		setProgressStatus(message)
+		showInviteError(message)
 	})
 }
 
@@ -522,9 +536,9 @@ func requestInvitation(method, roomID string, succeeded func(invitationInfo), fa
 			status := response.Get("status").Int()
 			switch {
 			case method == http.MethodGet && status == http.StatusGone:
-				failed("This invitation has expired.")
+				failed("This invitation link has expired. Ask the person who shared it to create a new link.")
 			case method == http.MethodGet && status == http.StatusNotFound:
-				failed("This invitation link is invalid.")
+				failed("This invitation link is invalid or expired. Ask the person who shared it to create a new link.")
 			default:
 				failed(fmt.Sprintf("Could not %s invitation (HTTP %d).", invitationAction(method), status))
 			}
@@ -648,6 +662,7 @@ func connect() {
 		setStatus("Enter a room name.")
 		return
 	}
+	clearInviteError()
 	if inviteRoomID != "" && targetRoom != inviteRoomID {
 		clearInvitation()
 	}

@@ -123,7 +123,7 @@ The browser version lists active rooms and their availability (1/2 clients means
 
 The web client shows progress through signaling-server availability, room selection, and chat. Use **Leave** or reload the page to leave; the other participant will remain in the room and can be joined by someone else. The room list refreshes after joining a room and again after chat connects. The CLI leaves its room when it exits, including with Ctrl+C, and waits in the room for a replacement peer if the other participant leaves.
 
-Use **Create invite link** to generate a random private room and connect to it. Copy and share the displayed URL; opening it automatically joins that room. New participants can join for 10 minutes after the link is created. Invitation rooms are omitted from the public room list, and participants who joined before the deadline can keep chatting after it.
+Use **Create invite link** to generate a random private room and connect to it. Copy and share the displayed URL; opening it automatically joins that room. New participants can join for 10 minutes after the link is created. Invitation rooms are omitted from the public room list, and participants who joined before the deadline can keep chatting after it. Expired or invalid invitation links show an explicit error and suggest asking the inviter for a new link.
 
 [ppChat ネットワーク構成図 (PDF)](./assets/ppchat/network-configuration.pdf)  
 [電気通信事業の届出](./assets/ppchat/todokede.png)
