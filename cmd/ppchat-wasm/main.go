@@ -210,8 +210,6 @@ func setProgressStatus(status string) {
 func showInviteError(message string) {
 	inviteError.Set("textContent", message)
 	inviteError.Set("hidden", false)
-	setStatus(message)
-	setProgressStatus(message)
 }
 
 func clearInviteError() {
@@ -490,7 +488,7 @@ func createInvite() {
 		}
 		roomInput.Set("value", invitation.Room)
 		showInvitation(invitation.Room, expiresAt)
-		connect()
+		connectToRoom(invitation.Room)
 	}, func(message string) {
 		if runID != inviteRequestRunID {
 			return
@@ -501,22 +499,35 @@ func createInvite() {
 }
 
 func validateInvite(roomID string) {
+	inviteRequestRunID++
+	runID := inviteRequestRunID
+	setRoomSelectionDisabled(true)
 	setStatus("Checking the invitation link...")
 	requestInvitation(http.MethodGet, roomID, func(invitation invitationInfo) {
+		if runID != inviteRequestRunID {
+			return
+		}
 		if invitation.Room != roomID {
 			showInviteError("This invitation link is invalid. Ask the person who shared it to create a new link.")
+			setRoomSelectionDisabled(false)
 			return
 		}
 		expiresAt, err := time.Parse(time.RFC3339Nano, invitation.ExpiresAt)
 		if err != nil || !expiresAt.After(time.Now()) {
 			showInviteError("This invitation link has expired. Ask the person who shared it to create a new link.")
+			setRoomSelectionDisabled(false)
 			return
 		}
 		roomInput.Set("value", roomID)
+		clearInviteError()
 		setStatus("Invitation verified. Connecting to the room...")
-		connect()
+		connectToRoom(roomID)
 	}, func(message string) {
+		if runID != inviteRequestRunID {
+			return
+		}
 		showInviteError(message)
+		setRoomSelectionDisabled(false)
 	})
 }
 
@@ -662,10 +673,18 @@ func connect() {
 		setStatus("Enter a room name.")
 		return
 	}
-	clearInviteError()
 	if inviteRoomID != "" && targetRoom != inviteRoomID {
 		clearInvitation()
 	}
+	if strings.HasPrefix(targetRoom, inviteRoomPrefix) {
+		validateInvite(targetRoom)
+		return
+	}
+	clearInviteError()
+	connectToRoom(targetRoom)
+}
+
+func connectToRoom(targetRoom string) {
 	if targetRoom == roomID && !webSocket.IsUndefined() && !webSocket.IsNull() && webSocket.Get("readyState").Int() < 2 {
 		return
 	}
@@ -772,7 +791,11 @@ func connectToSignaling() {
 		if runID != signalingRunID {
 			return nil
 		}
-		setStatus("Could not connect to the signaling server.")
+		if strings.HasPrefix(roomID, inviteRoomPrefix) {
+			showInviteError("Could not connect to this invitation room. The invitation may have expired; ask for a new link.")
+		} else {
+			setStatus("Could not connect to the signaling server.")
+		}
 		enableReconnect()
 		return nil
 	})))
@@ -781,7 +804,11 @@ func connectToSignaling() {
 			return nil
 		}
 		stopHello()
-		setStatus("Signaling connection closed. Check the room and reconnect.")
+		if strings.HasPrefix(roomID, inviteRoomPrefix) {
+			showInviteError("Could not connect to this invitation room. The invitation may have expired; ask for a new link.")
+		} else {
+			setStatus("Signaling connection closed. Check the room and reconnect.")
+		}
 		enableReconnect()
 		return nil
 	})))
